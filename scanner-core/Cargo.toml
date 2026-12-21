@@ -1,0 +1,27 @@
+[package]
+name = "scanner_core"
+version = "0.1.0"
+edition = "2021"
+description = "Ultra-fast, low-memory macOS disk scanner core"
+
+[lib]
+name = "scanner_core"
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "scanner-bench"
+path = "src/bin/scanner-bench.rs"
+
+[dependencies]
+libc = "=0.2.191"
+crossbeam-deque = "=0.8.6"
+crossbeam-epoch = "=0.9.18"
+crossbeam-utils = "=0.8.21"
+rustc-hash = "=2.1.5"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
