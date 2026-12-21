@@ -1,0 +1,4 @@
+module CScannerCore [system] {
+    header "scanner_core.h"
+    export *
+}

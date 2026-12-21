@@ -1,0 +1,4 @@
+build/*
+mac-app/.build/*
+
+scanner-core/target/*

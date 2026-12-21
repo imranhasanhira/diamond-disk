@@ -1,0 +1,14 @@
+language = "C"
+pragma_once = true
+include_guard = "SCANNER_CORE_H"
+cpp_compat = false
+
+[export]
+include = ["ScanConfig", "FileNode", "ScanProgress", "NodeSummary", "ScanHandle"]
+
+[parse]
+parse_deps = false
+include = ["scanner_core"]
+
+[enum]
+rename_variants = "ScreamingSnakeCase"
