@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DiamondDisk
+Comment=Fast, low-memory, 100% offline disk analyzer
+Exec=diamonddisk
+Icon=com.diamonddisk.app
+Terminal=false
+Categories=Utility;System;Filesystem;
+StartupNotify=true

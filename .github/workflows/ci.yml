@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scanner-core
+      - name: Install cbindgen and just
+        run: |
+          cargo install cbindgen --locked --version 0.29.4
+          brew install just
+      - name: Header drift
+        run: |
+          cbindgen --config scanner-core/cbindgen.toml scanner-core --output /tmp/scanner_core.h
+          diff -u mac-app/Sources/CScannerCore/scanner_core.h /tmp/scanner_core.h
+      - name: Rust tests
+        run: |
+          cargo test --manifest-path scanner-core/Cargo.toml
+          cargo clippy --manifest-path scanner-core/Cargo.toml --all-targets -- -D warnings
+      - name: Swift tests
+        run: |
+          cargo build --manifest-path scanner-core/Cargo.toml --lib
+          mkdir -p scanner-core/target/current
+          cp scanner-core/target/debug/libscanner_core.a scanner-core/target/current/libscanner_core.a
+          swift test --package-path mac-app
+      - name: Bundle and privacy
+        run: |
+          cargo build --manifest-path scanner-core/Cargo.toml --lib --release
+          mkdir -p scanner-core/target/current
+          cp scanner-core/target/release/libscanner_core.a scanner-core/target/current/libscanner_core.a
+          swift build --package-path mac-app -c release
+          bash scripts/bundle.sh release
+          bash scripts/privacy_audit.sh build/DiamondDisk.app
+          python3 - <<'PY'
+          import os, sys
+          p = "build/DiamondDisk.app/Contents/MacOS/DiamondDisk"
+          size = os.path.getsize(p)
+          print(f"macOS binary {size} bytes")
+          if size >= 4 * 1024 * 1024:
+              sys.exit("macOS binary exceeds 4 MB")
+          PY
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scanner-core
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('windows-app/**/*.csproj') }}
+      - name: Rust tests
+        run: |
+          cargo test --manifest-path scanner-core/Cargo.toml
+          cargo clippy --manifest-path scanner-core/Cargo.toml --all-targets -- -D warnings
+          cargo build --manifest-path scanner-core/Cargo.toml
+          cargo build --manifest-path scanner-core/Cargo.toml --release
+      - name: WinUI build and tests
+        shell: bash
+        run: |
+          cp scanner-core/target/debug/scanner_core.dll windows-app/DiamondDisk.Tests/scanner_core.dll
+          cp scanner-core/target/release/scanner_core.dll windows-app/DiamondDisk/scanner_core.dll
+          dotnet build windows-app/DiamondDisk/DiamondDisk.csproj -c Release -p:Platform=x64
+          dotnet test windows-app/DiamondDisk.Tests/DiamondDisk.Tests.csproj
+      - name: Privacy
+        shell: bash
+        run: |
+          objdump -p scanner-core/target/release/scanner_core.dll | tee /tmp/imports.txt
+          if grep -Eiq "ws2_32|winhttp|wininet" /tmp/imports.txt; then
+            echo "network import in scanner_core.dll"
+            exit 1
+          fi
+          if grep -RInE "HttpClient|System\.Net" windows-app --include='*.cs' --include='*.csproj'; then
+            echo "network API referenced in windows-app"
+            exit 1
+          fi
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            scanner-core
+            linux-app
+      - name: GUI libraries
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev pkg-config
+      - name: Tests
+        run: |
+          cargo test --manifest-path scanner-core/Cargo.toml
+          cargo clippy --manifest-path scanner-core/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path linux-app/Cargo.toml
+          cargo clippy --manifest-path linux-app/Cargo.toml -- -D warnings
+          cargo build --release --manifest-path linux-app/Cargo.toml
+      - name: Size and privacy
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          p = "linux-app/target/release/diamonddisk"
+          size = os.path.getsize(p)
+          print(f"linux binary {size} bytes")
+          if size >= 8 * 1024 * 1024:
+              sys.exit("linux binary exceeds 8 MB")
+          PY
+          ldd linux-app/target/release/diamonddisk | tee /tmp/ldd.txt
+          if grep -Eiq "libgtk|libcurl|libssl|libcrypto" /tmp/ldd.txt; then
+            echo "forbidden library linked"
+            exit 1
+          fi

@@ -73,4 +73,51 @@ public final class PermissionManager: ObservableObject {
             || lower.contains("/library/messages")
             || lower.contains("/library/safari")
     }
+
+    // MARK: - TCC-protected folder guardrail
+
+    /// macOS TCC-protected folders that trigger separate permission popups without Full Disk Access.
+    nonisolated public static func tccProtectedFolders(home: String = NSHomeDirectory()) -> [String] {
+        [
+            home + "/Desktop",
+            home + "/Documents",
+            home + "/Downloads",
+            home + "/Pictures/Photos Library.photoslibrary",
+            home + "/Library/Calendars",
+            home + "/Library/Contacts",
+            home + "/Library/Mail",
+            home + "/Library/Messages",
+            home + "/Library/Reminders",
+            home + "/Library/Safari",
+            "/Volumes",
+        ]
+    }
+
+    nonisolated static func normalize(_ path: String) -> String {
+        var p = (path as NSString).standardizingPath
+        while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
+        return p
+    }
+
+    /// Returns protected folders that are **strict descendants** of at least one target
+    /// (a folder the user explicitly picked is never reported, so it is never excluded).
+    nonisolated public static func protectedDescendants(
+        of targets: [String],
+        home: String = NSHomeDirectory(),
+        existsCheck: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> [String] {
+        let normTargets = targets.map(normalize)
+        var out: [String] = []
+        for folder in tccProtectedFolders(home: home) {
+            let f = normalize(folder)
+            for t in normTargets where t != f {
+                let prefix = t == "/" ? "/" : t + "/"
+                if f.hasPrefix(prefix) {
+                    if existsCheck(f), !out.contains(f) { out.append(f) }
+                    break
+                }
+            }
+        }
+        return out
+    }
 }

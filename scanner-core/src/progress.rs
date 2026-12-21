@@ -1,5 +1,6 @@
 //! Zero-overhead atomic progress tracking and volume-root capacity detection.
 
+#[cfg(target_os = "macos")]
 use std::ffi::{CStr, CString};
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
@@ -32,6 +33,7 @@ pub struct ProgressCounters {
     pub permission_denied_count: AtomicU32,
     pub state: AtomicU8,
     pub error_code: AtomicI32,
+    pub preview: crate::preview::LivePreviewState,
 }
 
 impl Default for ProgressCounters {
@@ -49,6 +51,7 @@ impl ProgressCounters {
             permission_denied_count: AtomicU32::new(0),
             state: AtomicU8::new(ScanState::Running as u8),
             error_code: AtomicI32::new(0),
+            preview: crate::preview::LivePreviewState::new(),
         }
     }
 
@@ -90,9 +93,15 @@ impl ProgressCounters {
     }
 }
 
-/// Returns `used_bytes` via `statvfs` ONLY if `path` is a volume mount point (`statfs.f_mntonname == path`).
+/// Returns `used_bytes` ONLY if `path` is a volume mount point.
 /// Returns `0` for sub-folder scans (indeterminate progress, no fabricated Hidden Space).
 pub fn volume_used_bytes_if_mount_point(path: &[u8]) -> u64 {
+    crate::platform::volume_used_bytes_if_mount_point(path)
+}
+
+/// macOS `statfs`/`statvfs` implementation used by the macOS backend.
+#[cfg(target_os = "macos")]
+pub fn unix_volume_used_bytes_if_mount_point(path: &[u8]) -> u64 {
     let Ok(cstr) = CString::new(path) else {
         return 0;
     };

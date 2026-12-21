@@ -11,13 +11,14 @@ public struct FileListTableView: NSViewRepresentable {
     public let showHidden: Bool
     public let versionToken: Int
     public let sizeUnitMode: SizeUnitMode
+    public var truncationMode: FilenameTruncationMode = .middle
     @Binding public var hoveredNodeId: UInt32?
     @Binding public var selectedNodeId: UInt32?
     public var scrollToRowIndex: Int?
     public var onDrillDown: (UInt32) -> Void
     public var onGoUp: () -> Void
     public var onClickHiddenSpace: () -> Void
-    public var onAddToCollector: (ScanNodeItem) -> Void
+    public var onMarkForTrash: (ScanNodeItem) -> Void
     public var onInspect: (ScanNodeItem) -> Void
     public var onRescan: (UInt32) -> Void
     public var onQuickLook: () -> Void
@@ -28,8 +29,7 @@ public struct FileListTableView: NSViewRepresentable {
 
     public func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
+        FileBrowserChrome.applyScroll(scroll)
 
         let table = NSTableView()
         table.usesAlternatingRowBackgroundColors = false
@@ -37,17 +37,16 @@ public struct FileListTableView: NSViewRepresentable {
         table.intercellSpacing = NSSize(width: 6, height: 0)
         table.headerView = NSTableHeaderView()
         table.allowsMultipleSelection = false
+        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
 
         let nameCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
         nameCol.title = "NAME"
-        nameCol.minWidth = 180
-        nameCol.resizingMask = .autoresizingMask
+        FileBrowserChrome.configureNameColumn(nameCol)
         table.addTableColumn(nameCol)
 
         let sizeCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("size"))
         sizeCol.title = "SIZE"
-        sizeCol.width = 165
-        sizeCol.minWidth = 120
+        FileBrowserChrome.lockSizeColumn(sizeCol, mode: sizeUnitMode)
         table.addTableColumn(sizeCol)
 
         table.delegate = context.coordinator
@@ -68,15 +67,27 @@ public struct FileListTableView: NSViewRepresentable {
 
     public func updateNSView(_ nsView: NSScrollView, context: Context) {
         let coord = context.coordinator
-        let needsReload = coord.parent.rootNodeId != rootNodeId
-            || coord.parent.showHidden != showHidden
-            || coord.parent.versionToken != versionToken
+        let needsReload = BrowserReload.needed(
+            oldRoot: coord.parent.rootNodeId,
+            newRoot: rootNodeId,
+            oldHidden: coord.parent.showHidden,
+            newHidden: showHidden,
+            oldToken: coord.parent.versionToken,
+            newToken: versionToken,
+            oldEngine: ObjectIdentifier(coord.parent.engine),
+            newEngine: ObjectIdentifier(engine)
+        )
             || coord.parent.sizeUnitMode != sizeUnitMode
+            || coord.parent.truncationMode != truncationMode
         coord.parent = self
+        if let sizeCol = coord.tableView?.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("size")) {
+            FileBrowserChrome.lockSizeColumn(sizeCol, mode: sizeUnitMode)
+        }
 
         if needsReload {
             coord.reloadAll()
         }
+        coord.syncHoverHighlight()
 
         if let targetRow = scrollToRowIndex, targetRow != coord.lastScrolledRow, targetRow >= 0, targetRow < coord.totalRows {
             coord.lastScrolledRow = targetRow
@@ -93,16 +104,29 @@ public struct FileListTableView: NSViewRepresentable {
 
         // 128-row page cache
         private var pageCache: [UInt32: [ScanNodeItem]] = [:]
+        private var pageOrder: [UInt32] = []
         private let pageSize: UInt32 = 128
-        private let iconCache = NSCache<NSString, NSImage>()
+        private let maxCachedPages = 8
+        private let iconCache = FileBrowserChrome.makeIconCache()
 
         init(parent: FileListTableView) {
             self.parent = parent
-            self.iconCache.countLimit = 256
+        }
+
+        func syncHoverHighlight() {
+            guard let table = tableView, let hid = parent.hoveredNodeId else { return }
+            for row in 0..<totalRows {
+                if item(at: row)?.id == hid {
+                    table.scrollRowToVisible(row)
+                    break
+                }
+            }
         }
 
         func reloadAll() {
             pageCache.removeAll()
+            pageOrder.removeAll()
+            lastScrolledRow = nil
             totalRows = parent.engine.getChildCount(parentId: parent.rootNodeId, includeHidden: parent.showHidden)
             tableView?.reloadData()
         }
@@ -119,6 +143,11 @@ public struct FileListTableView: NSViewRepresentable {
                     limit: pageSize,
                     includeHidden: parent.showHidden
                 )
+                pageOrder.append(pageIdx)
+                while pageOrder.count > maxCachedPages {
+                    let evict = pageOrder.removeFirst()
+                    pageCache.removeValue(forKey: evict)
+                }
             }
             guard let page = pageCache[pageIdx], innerIdx < page.count else { return nil }
             return page[innerIdx]
@@ -147,7 +176,7 @@ public struct FileListTableView: NSViewRepresentable {
             } else {
                 img = NSWorkspace.shared.icon(for: .data)
             }
-            iconCache.setObject(img, forKey: key as NSString)
+            iconCache.setObject(img, forKey: key as NSString, cost: 16 * 16 * 4)
             return img
         }
 
@@ -167,7 +196,7 @@ public struct FileListTableView: NSViewRepresentable {
                     iv.translatesAutoresizingMaskIntoConstraints = false
                     let tf = NSTextField(labelWithString: "")
                     tf.translatesAutoresizingMaskIntoConstraints = false
-                    tf.lineBreakMode = .byTruncatingMiddle
+                    tf.lineBreakMode = FileBrowserChrome.lineBreakMode(parent.truncationMode)
                     v.addSubview(iv)
                     v.addSubview(tf)
                     v.imageView = iv
@@ -192,6 +221,11 @@ public struct FileListTableView: NSViewRepresentable {
                 else if item.isSymlink { suffix += " [LNK]" }
                 cell.textField?.stringValue = item.name + suffix
                 cell.textField?.textColor = item.isPermDenied ? .systemOrange : (item.isHidden ? .secondaryLabelColor : .labelColor)
+                FileBrowserChrome.applyTruncation(cell, mode: parent.truncationMode)
+                cell.toolTip = item.name
+                let hovered = parent.hoveredNodeId == item.id
+                cell.layer?.backgroundColor = hovered ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.12).cgColor : nil
+                cell.wantsLayer = hovered
                 return cell
             } else {
                 let id = NSUserInterfaceItemIdentifier("SizeCell")
@@ -247,7 +281,7 @@ public struct FileListTableView: NSViewRepresentable {
             menu.addItem(withTitle: "Reveal in Finder", action: #selector(ctxReveal), keyEquivalent: "r").target = self
             menu.addItem(withTitle: "Copy Path", action: #selector(ctxCopyPath), keyEquivalent: "c").target = self
             menu.addItem(.separator())
-            menu.addItem(withTitle: "Add to Collector", action: #selector(ctxCollector), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Mark for Trash", action: #selector(ctxMarkForTrash), keyEquivalent: "").target = self
             menu.addItem(withTitle: "Get Info", action: #selector(ctxInspect), keyEquivalent: "i").target = self
             if item.isDir && !item.isVirtual {
                 menu.addItem(withTitle: "Rescan Folder", action: #selector(ctxRescan), keyEquivalent: "").target = self
@@ -272,9 +306,9 @@ public struct FileListTableView: NSViewRepresentable {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(path, forType: .string)
         }
-        @objc func ctxCollector() {
+        @objc func ctxMarkForTrash() {
             guard let item = clickedItem() else { return }
-            parent.onAddToCollector(item)
+            parent.onMarkForTrash(item)
         }
         @objc func ctxInspect() {
             guard let item = clickedItem() else { return }

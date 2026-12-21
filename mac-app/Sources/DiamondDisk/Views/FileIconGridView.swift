@@ -10,11 +10,12 @@ public struct FileIconGridView: View {
     public let showHidden: Bool
     public let versionToken: Int
     public let sizeUnitMode: SizeUnitMode
+    public var truncationMode: FilenameTruncationMode = .middle
     @Binding public var hoveredNodeId: UInt32?
     @Binding public var selectedNodeId: UInt32?
     public var onDrillDown: (UInt32) -> Void
     public var onClickHiddenSpace: () -> Void
-    public var onAddToCollector: (ScanNodeItem) -> Void
+    public var onMarkForTrash: (ScanNodeItem) -> Void
     public var onInspect: (ScanNodeItem) -> Void
     public var onRescan: (UInt32) -> Void
     public var onQuickLook: () -> Void
@@ -27,21 +28,24 @@ public struct FileIconGridView: View {
     }
 
     public var body: some View {
-        ScrollView {
+        ScrollView(.vertical) {
             LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(items) { item in
                     let isSelected = selectedNodeId == item.id
+                    let isHovered = hoveredNodeId == item.id
                     VStack(spacing: 5) {
-                        Image(nsImage: icon(for: item))
+                        Image(nsImage: SharedFileIconCache.icon(for: item))
                             .resizable()
                             .aspectRatio(contentMode: .fit)
                             .frame(width: 48, height: 48)
                             .opacity(item.isHidden ? 0.65 : 1.0)
                         Text(item.name)
                             .font(.caption)
-                            .lineLimit(2)
+                            .lineLimit(truncationMode == .scrollName ? 1 : 2)
+                            .truncationMode(truncationMode == .tail ? .tail : .middle)
                             .multilineTextAlignment(.center)
                             .foregroundStyle(item.isPermDenied ? .orange : .primary)
+                            .help(item.name)
                         Text(ByteFormatterHelper.format(item.sizeBytes, mode: sizeUnitMode))
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
@@ -50,7 +54,7 @@ public struct FileIconGridView: View {
                     .frame(maxWidth: .infinity)
                     .background(
                         RoundedRectangle(cornerRadius: 8)
-                            .fill(isSelected ? Color.accentColor.opacity(0.22) : Color.clear)
+                            .fill(isSelected ? Color.accentColor.opacity(0.22) : (isHovered ? Color.accentColor.opacity(0.10) : Color.clear))
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 8)
@@ -88,7 +92,7 @@ public struct FileIconGridView: View {
                             NSPasteboard.general.setString(path, forType: .string)
                         }
                         Divider()
-                        Button("Add to Collector") { onAddToCollector(item) }
+                        Button("Mark for Trash") { onMarkForTrash(item) }
                         Button("Get Info") { onInspect(item) }
                         if item.isDir && !item.isVirtual {
                             Button("Rescan Folder") { onRescan(item.id) }
@@ -98,19 +102,5 @@ public struct FileIconGridView: View {
             }
             .padding(14)
         }
-    }
-
-    private func icon(for item: ScanNodeItem) -> NSImage {
-        if item.isVirtual {
-            return NSImage(systemSymbolName: "circle.dotted", accessibilityDescription: nil) ?? NSImage()
-        }
-        if item.isDir && !item.isPackage {
-            return NSWorkspace.shared.icon(for: .folder)
-        }
-        let ext = (item.name as NSString).pathExtension.lowercased()
-        if let ut = UTType(filenameExtension: ext) {
-            return NSWorkspace.shared.icon(for: ut)
-        }
-        return NSWorkspace.shared.icon(for: .data)
     }
 }

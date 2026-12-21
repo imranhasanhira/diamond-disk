@@ -1,7 +1,7 @@
 import Foundation
 import DiamondDiskShared
 
-public struct StagedDeletionItem: Identifiable, Hashable {
+public struct TrashQueueItem: Identifiable, Hashable {
     public let id: UInt32 // nodeId
     public let name: String
     public let fullPath: String
@@ -9,7 +9,7 @@ public struct StagedDeletionItem: Identifiable, Hashable {
     public let flags: UInt16
     public let verdict: SafetyVerdict
 
-    public static func == (lhs: StagedDeletionItem, rhs: StagedDeletionItem) -> Bool {
+    public static func == (lhs: TrashQueueItem, rhs: TrashQueueItem) -> Bool {
         lhs.id == rhs.id && lhs.fullPath == rhs.fullPath
     }
     public func hash(into hasher: inout Hasher) {
@@ -24,21 +24,21 @@ public struct DeletionExecutionReport {
     public var reclaimedBytes: UInt64 = 0
 }
 
-/// Manages the staged Deletion Collector with symlink-safe safety stoppers,
+/// Manages the Trash Queue (items marked for trash) with symlink-safe safety stoppers,
 /// parent/child deduplication, and background Trash / Permanent deletion.
 @MainActor
 public final class DeletionManager: ObservableObject {
-    @Published public private(set) var stagedItems: [StagedDeletionItem] = []
+    @Published public private(set) var markedForTrashItems: [TrashQueueItem] = []
     @Published public private(set) var isDeleting: Bool = false
 
     public init() {}
 
-    public var totalStagedBytes: UInt64 {
-        stagedItems.reduce(0) { $0 + $1.sizeBytes }
+    public var totalMarkedBytes: UInt64 {
+        markedForTrashItems.reduce(0) { $0 + $1.sizeBytes }
     }
 
     @discardableResult
-    public func stage(
+    public func markForTrash(
         nodeId: UInt32,
         name: String,
         fullPath: String,
@@ -57,15 +57,15 @@ public final class DeletionManager: ObservableObject {
             return verdict
         }
         // Avoid duplicates
-        if stagedItems.contains(where: { $0.id == nodeId || $0.fullPath == fullPath }) {
+        if markedForTrashItems.contains(where: { $0.id == nodeId || $0.fullPath == fullPath }) {
             return verdict
         }
         // Deduplicate parent/child: if an ancestor is already staged, skip; if descendants are staged, remove them.
-        if stagedItems.contains(where: { fullPath.hasPrefix($0.fullPath + "/") }) {
+        if markedForTrashItems.contains(where: { fullPath.hasPrefix($0.fullPath + "/") }) {
             return verdict
         }
-        stagedItems.removeAll { $0.fullPath.hasPrefix(fullPath + "/") }
-        stagedItems.append(StagedDeletionItem(
+        markedForTrashItems.removeAll { $0.fullPath.hasPrefix(fullPath + "/") }
+        markedForTrashItems.append(TrashQueueItem(
             id: nodeId,
             name: name,
             fullPath: fullPath,
@@ -76,12 +76,12 @@ public final class DeletionManager: ObservableObject {
         return verdict
     }
 
-    public func remove(nodeId: UInt32) {
-        stagedItems.removeAll { $0.id == nodeId }
+    public func unmarkForTrash(nodeId: UInt32) {
+        markedForTrashItems.removeAll { $0.id == nodeId }
     }
 
     public func clear() {
-        stagedItems.removeAll()
+        markedForTrashItems.removeAll()
     }
 
     public func execute(
@@ -89,8 +89,8 @@ public final class DeletionManager: ObservableObject {
         engine: ScannerEngineProtocol,
         completion: @escaping (DeletionExecutionReport) -> Void
     ) {
-        guard !stagedItems.isEmpty, !isDeleting else { return }
-        let itemsToDelete = stagedItems
+        guard !markedForTrashItems.isEmpty, !isDeleting else { return }
+        let itemsToDelete = markedForTrashItems
         isDeleting = true
 
         DispatchQueue.global(qos: .userInitiated).async {
@@ -114,7 +114,7 @@ public final class DeletionManager: ObservableObject {
             DispatchQueue.main.async {
                 for id in report.deletedNodeIds {
                     engine.markDeleted(nodeId: id)
-                    self.stagedItems.removeAll { $0.id == id }
+                    self.markedForTrashItems.removeAll { $0.id == id }
                 }
                 self.isDeleting = false
                 completion(report)

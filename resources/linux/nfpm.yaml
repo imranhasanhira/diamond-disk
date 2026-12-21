@@ -1,0 +1,20 @@
+name: diamonddisk
+arch: ${NFPM_PKG_ARCH}
+platform: linux
+version: ${VERSION}
+section: utils
+priority: optional
+maintainer: DiamondDisk Contributors
+description: Fast, low-memory, 100% offline disk analyzer
+license: MIT
+contents:
+  - src: dist/linux/diamonddisk
+    dst: /usr/bin/diamonddisk
+  - src: resources/linux/com.diamonddisk.app.desktop
+    dst: /usr/share/applications/com.diamonddisk.app.desktop
+  - src: resources/linux/diamonddisk.png
+    dst: /usr/share/icons/hicolor/256x256/apps/com.diamonddisk.app.png
+  - src: resources/linux/diamonddisk-512.png
+    dst: /usr/share/icons/hicolor/512x512/apps/com.diamonddisk.app.png
+  - src: resources/linux/com.diamonddisk.app.metainfo.xml
+    dst: /usr/share/metainfo/com.diamonddisk.app.metainfo.xml

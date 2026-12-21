@@ -3,10 +3,14 @@ import SwiftUI
 /// Color palettes supporting Vibrant, Pastel, High-Contrast, and Colorblind-Safe modes.
 public enum SunburstColors {
     public static func color(for arc: SunburstArc, palette: SunburstPaletteKind) -> Color {
-        if arc.isAggregate {
+        color(index: arc.colorIndex, depth: arc.depth, isAggregate: arc.isAggregate, isVirtual: arc.isVirtual, palette: palette)
+    }
+
+    public static func color(index: Int, depth: Int, isAggregate: Bool, isVirtual: Bool, palette: SunburstPaletteKind) -> Color {
+        if isAggregate {
             return Color.gray.opacity(0.45)
         }
-        if arc.isVirtual {
+        if isVirtual {
             return Color.purple.opacity(0.55)
         }
         let basePalette: [Color]
@@ -49,14 +53,14 @@ public enum SunburstColors {
                 Color(red: 0.80, green: 0.47, blue: 0.65),
             ]
         }
-        let base = basePalette[abs(arc.colorIndex) % basePalette.count]
-        let fade = max(0.45, 1.0 - Double(arc.depth - 1) * 0.12)
+        let base = basePalette[abs(index) % basePalette.count]
+        let fade = max(0.45, 1.0 - Double(max(0, depth - 1)) * 0.12)
         return base.opacity(fade)
     }
 }
 
-/// 120Hz hardware-accelerated radial Sunburst view with Metal-backed `.drawingGroup()`,
-/// smooth hover tooltips, and drill-down / zoom-out interactions.
+/// 120Hz hardware-accelerated radial Sunburst (Metal-backed `Canvas`) with a split center disk:
+/// top 1/3 = `↑ Up`, bottom 2/3 = current folder name & size.
 public struct SunburstCanvasView: View {
     public let layout: SunburstLayout
     public let palette: SunburstPaletteKind
@@ -70,8 +74,7 @@ public struct SunburstCanvasView: View {
     public var onClickHiddenSpace: () -> Void
 
     @State private var hoveredArc: SunburstArc?
-    @State private var centerHovered: Bool = false
-    @State private var hoverPoint: CGPoint = .zero
+    @State private var hoverZone: SunburstHitResult = .none
 
     public init(
         layout: SunburstLayout,
@@ -101,18 +104,17 @@ public struct SunburstCanvasView: View {
         GeometryReader { geo in
             let maxR = min(geo.size.width, geo.size.height) * 0.46
             let center = CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+            let centerR = maxR * CGFloat(SunburstLayout.centerRadius)
 
             ZStack(alignment: .bottomLeading) {
+                // `Canvas` is already Metal-backed; no `.drawingGroup()` (avoids Retina offscreen textures).
                 Canvas { ctx, sz in
                     let c = CGPoint(x: sz.width * 0.5, y: sz.height * 0.5)
                     let rMax = min(sz.width, sz.height) * 0.46
+                    let cR = rMax * CGFloat(SunburstLayout.centerRadius)
 
                     if layout.arcs.isEmpty {
-                        // Clean empty-state ring for 0-byte folders
-                        var ring = Path()
-                        ring.addArc(center: c, radius: rMax * 0.55, startAngle: .zero, endAngle: .radians(.pi * 2), clockwise: false)
-                        ctx.stroke(ring, with: .color(.secondary.opacity(0.25)), lineWidth: rMax * 0.18)
-                        return
+                        drawEmptyState(ctx, size: sz)
                     }
 
                     for arc in layout.arcs {
@@ -124,8 +126,7 @@ public struct SunburstCanvasView: View {
                         path.addArc(center: c, radius: inner, startAngle: .radians(arc.endAngle), endAngle: .radians(arc.startAngle), clockwise: true)
                         path.closeSubpath()
 
-                        var fill = SunburstColors.color(for: arc, palette: palette)
-                        if isHighlighted { fill = fill.opacity(1.0) }
+                        let fill = SunburstColors.color(for: arc, palette: palette)
                         ctx.fill(path, with: .color(fill))
                         ctx.stroke(path, with: .color(isHighlighted ? .white : Color.black.opacity(0.18)), lineWidth: isHighlighted ? 1.8 : 0.7)
 
@@ -136,84 +137,91 @@ public struct SunburstCanvasView: View {
                             let midR = (inner + outer) * 0.5
                             let lx = c.x + cos(midAngle) * midR
                             let ly = c.y + sin(midAngle) * midR
-                            let label = arc.name.count > 12 ? String(arc.name.prefix(11)) + "…" : arc.name
+                            let label = LabelFit.middle(arc.name, maxChars: 12)
                             ctx.draw(
                                 Text(label).font(.system(size: 10, weight: .medium)).foregroundColor(.white),
                                 at: CGPoint(x: lx, y: ly)
                             )
                         }
                     }
-                }
-                .drawingGroup()
-                .animation(.easeOut(duration: 0.22), value: layout.rootNodeId)
 
-                // Center summary disk
-                VStack(spacing: 3) {
-                    if centerHovered && canGoUp {
-                        Image(systemName: "arrow.uturn.backward")
-                            .font(.system(size: 16, weight: .semibold))
-                        Text("Up")
-                            .font(.caption.weight(.medium))
-                    } else {
-                        Text(layout.rootName.isEmpty ? "/" : URL(fileURLWithPath: layout.rootName).lastPathComponent)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Text(formatBytes(layout.rootSizeBytes))
-                            .font(.system(size: 12, weight: .bold).monospacedDigit())
+                    // Center disk: split 1/3 Up cap + 2/3 info.
+                    let disk = Path(ellipseIn: CGRect(x: c.x - cR, y: c.y - cR, width: cR * 2, height: cR * 2))
+                    ctx.fill(disk, with: .color(Color(nsColor: .windowBackgroundColor)))
+                    let splitY = c.y - cR / 3
+                    let halfChord = (cR * cR - (cR / 3) * (cR / 3)).squareRoot()
+
+                    if hoverZone == .centerUp && canGoUp {
+                        var layer = ctx
+                        layer.clip(to: disk)
+                        layer.fill(Path(CGRect(x: c.x - cR, y: c.y - cR, width: cR * 2, height: cR * 2 / 3)), with: .color(Color.accentColor.opacity(0.28)))
+                    } else if hoverZone == .centerInfo {
+                        var layer = ctx
+                        layer.clip(to: disk)
+                        layer.fill(Path(CGRect(x: c.x - cR, y: splitY, width: cR * 2, height: cR * 4 / 3)), with: .color(Color.primary.opacity(0.07)))
                     }
+                    ctx.stroke(disk, with: .color(Color.primary.opacity(0.25)), lineWidth: 1)
+                    var sep = Path()
+                    sep.move(to: CGPoint(x: c.x - halfChord, y: splitY))
+                    sep.addLine(to: CGPoint(x: c.x + halfChord, y: splitY))
+                    ctx.stroke(sep, with: .color(Color.primary.opacity(0.18)), lineWidth: 1)
+
+                    // Up zone content (always visible; dimmed to 30% at the scan root).
+                    var upCtx = ctx
+                    upCtx.opacity = canGoUp ? 1.0 : 0.3
+                    let upY = c.y - cR * 0.62
+                    upCtx.draw(
+                        Text("\(Image(systemName: "arrow.up")) Up").font(.system(size: max(9, cR * 0.2), weight: .semibold)).foregroundColor(.primary),
+                        at: CGPoint(x: c.x, y: upY)
+                    )
                 }
-                .frame(width: maxR * CGFloat(SunburstLayout.centerRadius) * 1.85, height: maxR * CGFloat(SunburstLayout.centerRadius) * 1.85)
-                .position(center)
+
+                // Center info text (bottom 2/3), constrained inside the circle.
+                VStack(spacing: 2) {
+                    Text(layout.rootName.isEmpty ? "/" : URL(fileURLWithPath: layout.rootName).lastPathComponent)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(formatBytes(layout.rootSizeBytes))
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        .lineLimit(1)
+                }
+                .frame(width: centerR * 1.6)
+                .position(x: center.x, y: center.y + centerR / 3 + centerR * 0.12)
                 .allowsHitTesting(false)
 
                 // Bottom-left hover bar
                 if let arc = hoveredArc {
-                    let pct = String(format: "%.1f%%", arc.parentFraction * 100.0)
-                    HStack(spacing: 8) {
-                        Text(arc.name).fontWeight(.semibold).lineLimit(1)
-                        Text("·").foregroundStyle(.secondary)
-                        Text(formatBytes(arc.sizeBytes)).monospacedDigit()
-                        Text("(\(pct))").foregroundStyle(.secondary)
-                    }
-                    .font(.caption)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(.ultraThinMaterial))
-                    .padding(12)
+                    VizHoverBar(name: arc.name, sizeText: formatBytes(arc.sizeBytes), fraction: arc.parentFraction)
                 }
             }
             .contentShape(Rectangle())
             .onContinuousHover { phase in
                 switch phase {
                 case .active(let pt):
-                    hoverPoint = pt
                     let hit = layout.hitTest(point: pt, center: center, maxRadius: maxR)
+                    hoverZone = hit
                     switch hit {
-                    case .centerBack:
-                        centerHovered = true
+                    case .centerUp, .centerInfo, .none:
                         hoveredArc = nil
                         hoveredNodeId = nil
                     case .arc(let arc):
-                        centerHovered = false
                         hoveredArc = arc
                         hoveredNodeId = arc.isAggregate ? nil : arc.nodeId
-                    case .none:
-                        centerHovered = false
-                        hoveredArc = nil
-                        hoveredNodeId = nil
                     }
                 case .ended:
-                    centerHovered = false
+                    hoverZone = .none
                     hoveredArc = nil
                     hoveredNodeId = nil
                 }
             }
-            .onTapGesture {
-                let hit = layout.hitTest(point: hoverPoint, center: center, maxRadius: maxR)
+            .simultaneousGesture(SpatialTapGesture(count: 1).onEnded { v in
+                let hit = layout.hitTest(point: v.location, center: center, maxRadius: maxR)
                 switch hit {
-                case .centerBack:
+                case .centerUp:
                     if canGoUp { onGoUp() }
+                case .centerInfo:
+                    selectedNodeId = layout.rootNodeId
                 case .arc(let arc):
                     if arc.isAggregate, let row = arc.firstAggregatedRowIndex {
                         onClickAggregate(row)
@@ -227,7 +235,7 @@ public struct SunburstCanvasView: View {
                 case .none:
                     break
                 }
-            }
+            })
         }
         .accessibilityLabel("Sunburst disk usage chart for \(layout.rootName)")
         .accessibilityValue("\(layout.arcs.count) segments totaling \(formatBytes(layout.rootSizeBytes))")

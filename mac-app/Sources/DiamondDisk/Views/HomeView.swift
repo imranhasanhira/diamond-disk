@@ -2,145 +2,301 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-/// Screen 1: Home Screen (Drive & Folder Selector with multi-selection and dropzone).
+/// Testable Home selection copy and scan-button enablement (independent of SwiftUI layout).
+public enum HomeSelectionState {
+    public struct VolumeBrief: Equatable {
+        public var id: String
+        public var name: String
+        public var usedBytes: UInt64
+        public init(id: String, name: String, usedBytes: UInt64) {
+            self.id = id
+            self.name = name
+            self.usedBytes = usedBytes
+        }
+    }
+
+    public static func chosenVolumes(
+        volumes: [VolumeBrief],
+        selectedIDs: Set<String>,
+        focusedID: String?
+    ) -> [VolumeBrief] {
+        let selected = volumes.filter { selectedIDs.contains($0.id) }
+        if !selected.isEmpty { return selected }
+        if let focusedID, let focused = volumes.first(where: { $0.id == focusedID }) {
+            return [focused]
+        }
+        return []
+    }
+
+    public static func scanEnabled(selectedIDs: Set<String>, focusedID: String?) -> Bool {
+        !selectedIDs.isEmpty || focusedID != nil
+    }
+
+    public static func title(hasTarget: Bool) -> String {
+        hasTarget ? "Ready to Scan" : "Select a Drive or Folder"
+    }
+
+    public static func targetLabel(chosen: [VolumeBrief]) -> String {
+        switch chosen.count {
+        case 0: return ""
+        case 1: return chosen[0].name
+        default: return "\(chosen.count) Drives Selected"
+        }
+    }
+
+    public static func usedSubtitle(chosen: [VolumeBrief], formatBytes: (UInt64) -> String) -> String {
+        guard !chosen.isEmpty else { return "" }
+        let used = chosen.reduce(UInt64(0)) { $0 + $1.usedBytes }
+        return "\(formatBytes(used)) used"
+    }
+}
+
+/// Signature 140×140 pt circular Scan control with sapphire fill and admin amber ring.
+public struct CircularScanButtonStyle: ButtonStyle {
+    public var scanAsAdmin: Bool
+    public var isEnabled: Bool
+
+    public func makeBody(configuration: Configuration) -> some View {
+        CircularScanButtonBody(
+            configuration: configuration,
+            scanAsAdmin: scanAsAdmin,
+            isEnabled: isEnabled
+        )
+    }
+}
+
+private struct CircularScanButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    var scanAsAdmin: Bool
+    var isEnabled: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        let pressed = configuration.isPressed && isEnabled
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: isEnabled
+                            ? [Color(red: 0.055, green: 0.647, blue: 0.914), Color(red: 0.145, green: 0.388, blue: 0.922)]
+                            : [Color(white: 0.45), Color(white: 0.32)],
+                        center: .center,
+                        startRadius: 4,
+                        endRadius: 78
+                    )
+                )
+            Circle()
+                .strokeBorder(
+                    AngularGradient(
+                        colors: scanAsAdmin
+                            ? [Color(red: 0.961, green: 0.620, blue: 0.043), Color(red: 0.984, green: 0.749, blue: 0.141), Color(red: 0.961, green: 0.620, blue: 0.043)]
+                            : [Color(red: 0.133, green: 0.827, blue: 0.933), Color(red: 0.400, green: 0.910, blue: 0.976), Color(red: 0.133, green: 0.827, blue: 0.933)],
+                        center: .center
+                    ),
+                    lineWidth: 4
+                )
+            VStack(spacing: 4) {
+                DiamondDiskBrandMark(size: 22)
+                Text("Scan")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                if scanAsAdmin && isEnabled {
+                    Image(systemName: "shield.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.984, green: 0.749, blue: 0.141))
+                }
+            }
+        }
+        .frame(width: 140, height: 140)
+        .shadow(
+            color: hovering && isEnabled
+                ? (scanAsAdmin ? Color.orange.opacity(0.45) : Color.cyan.opacity(0.45))
+                : Color.black.opacity(isEnabled ? 0.18 : 0),
+            radius: hovering && isEnabled ? 16 : 6,
+            y: 2
+        )
+        .scaleEffect(pressed ? 0.97 : 1.0)
+        .opacity(isEnabled ? 1.0 : 0.40)
+        .animation(.easeOut(duration: 0.12), value: pressed)
+        .animation(.easeInOut(duration: 0.18), value: scanAsAdmin)
+        .onHover { hovering = $0 }
+        .contentShape(Circle())
+    }
+}
+
+/// Home tab: two-panel drive picker. Left lists volumes and the dropzone; right is the Scan dock.
 public struct HomeView: View {
     @ObservedObject var volumeMonitor: VolumeMonitor
+    @ObservedObject var tabManager: WorkspaceTabManager
     @ObservedObject var permissionManager: PermissionManager
     @ObservedObject var prefs: AppPreferences
-    public var onStartScan: (_ paths: [String], _ displayName: String, _ threads: UInt8, _ isAdmin: Bool, _ mountPath: String?) -> Void
     public var onShowOnboarding: () -> Void
 
-    @State private var selectedVolumeIds: Set<String> = ["/"]
     @State private var isDropTargeted = false
     @State private var tccAlertPaths: [String] = []
     @State private var showTCCAlert = false
+    @State private var scanAsAdministrator = false
 
     public init(
         volumeMonitor: VolumeMonitor,
+        tabManager: WorkspaceTabManager,
         permissionManager: PermissionManager,
         prefs: AppPreferences,
-        onStartScan: @escaping ([String], String, UInt8, Bool, String?) -> Void,
         onShowOnboarding: @escaping () -> Void
     ) {
         self.volumeMonitor = volumeMonitor
+        self.tabManager = tabManager
         self.permissionManager = permissionManager
         self.prefs = prefs
-        self.onStartScan = onStartScan
         self.onShowOnboarding = onShowOnboarding
     }
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Header
-            HStack(spacing: 10) {
-                DiamondDiskBrandMark(size: 24)
-                Text("DiamondDisk")
-                    .font(.headline)
-                Spacer()
-                Button {
-                    if permissionManager.hasFullDiskAccess {
-                        onShowOnboarding()
-                    } else {
-                        permissionManager.openFullDiskAccessSettings()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(permissionManager.hasFullDiskAccess ? Color.green : Color.orange)
-                            .frame(width: 8, height: 8)
-                        Text(permissionManager.hasFullDiskAccess ? "Full Disk Access" : "Limited Access")
-                            .font(.caption.weight(.medium))
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(.quaternary))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(permissionManager.hasFullDiskAccess ? "Full Disk Access enabled" : "Grant Full Disk Access")
-
-                Button {
-                    openFolderPicker()
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .help("Choose Folder(s) to Scan")
-                .accessibilityLabel("Choose Folder")
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
-
+            header
             Divider()
-
-            // Volume Groups + Dropzone
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    volumeSection(.internalDisk)
-                    volumeSection(.externalRemovable)
-                    volumeSection(.network)
-
-                    // Interactive Dropzone
-                    VStack(spacing: 10) {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.system(size: 26))
-                            .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
-                        Text("Drop folders or .photoslibrary bundles here to scan")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                        Button("Choose Folder(s)...") {
-                            openFolderPicker()
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 26)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12)
-                            .strokeBorder(
-                                isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.35),
-                                style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])
-                            )
-                            .background(RoundedRectangle(cornerRadius: 12).fill(isDropTargeted ? Color.accentColor.opacity(0.08) : Color.clear))
-                    )
-                    .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-                        handleDrop(providers)
-                    }
-                }
-                .padding(18)
+            HStack(spacing: 0) {
+                leftPanel
+                Rectangle()
+                    .fill(Color(nsColor: .separatorColor))
+                    .frame(width: 1)
+                rightPanel
             }
-
-            Divider()
-
-            // Bottom Action Bar
-            HStack {
-                Label("100% Local · Metadata Only", systemImage: "lock.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Scan as Administrator") {
-                    triggerSelectedScan(isAdmin: true)
-                }
-                .disabled(selectedVolumeIds.isEmpty)
-
-                Button("Scan Selected") {
-                    triggerSelectedScan(isAdmin: false)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(selectedVolumeIds.isEmpty)
-                .keyboardShortcut(.defaultAction)
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
         }
-        .frame(minWidth: 680, minHeight: 480)
+        .frame(minWidth: 860, minHeight: 600)
+        .background(keyboardBridge)
         .alert("Full Disk Access Recommended", isPresented: $showTCCAlert) {
             Button("Open Settings") { permissionManager.openFullDiskAccessSettings() }
             Button("Scan Anyway") {
                 let name = tccAlertPaths.count == 1 ? URL(fileURLWithPath: tccAlertPaths[0]).lastPathComponent : "\(tccAlertPaths.count) Folders"
-                onStartScan(tccAlertPaths, name, resolveThreads(for: nil), false, nil)
+                startScan(paths: tccAlertPaths, displayName: name, threads: resolveThreads(for: nil), isAdmin: false, mountPath: nil)
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("The selected library/folder is protected by macOS privacy permissions and may appear empty without Full Disk Access.")
         }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            DiamondDiskBrandMark(size: 24)
+            Text("DiamondDisk")
+                .font(.headline)
+            Spacer()
+            Button {
+                if permissionManager.hasFullDiskAccess {
+                    onShowOnboarding()
+                } else {
+                    permissionManager.openFullDiskAccessSettings()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(permissionManager.hasFullDiskAccess ? Color.green : Color.orange)
+                        .frame(width: 8, height: 8)
+                    Text(permissionManager.hasFullDiskAccess ? "Full Disk Access" : "Limited Access")
+                        .font(.caption.weight(.medium))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(.quaternary))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(permissionManager.hasFullDiskAccess ? "Full Disk Access enabled" : "Grant Full Disk Access")
+
+            Button {
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .help("Preferences")
+            .accessibilityLabel("Preferences")
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+    }
+
+    private var leftPanel: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                volumeSection(.internalDisk)
+                volumeSection(.externalRemovable)
+                volumeSection(.network)
+
+                VStack(spacing: 10) {
+                    Image(systemName: "folder.badge.plus")
+                        .font(.system(size: 26))
+                        .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
+                    Text("Drop folders or libraries here to scan")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Button("Choose Folder(s)...") {
+                        openFolderPicker()
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(
+                            isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.35),
+                            style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])
+                        )
+                        .background(RoundedRectangle(cornerRadius: 12).fill(isDropTargeted ? Color.accentColor.opacity(0.08) : Color.clear))
+                )
+                .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                    handleDrop(providers)
+                }
+            }
+            .padding(18)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var rightPanel: some View {
+        let chosen = chosenVolumeBriefs
+        let enabled = hasScanTarget
+        return VStack(spacing: 0) {
+            Spacer(minLength: 16)
+            VStack(spacing: 18) {
+                VStack(spacing: 6) {
+                    Text(HomeSelectionState.title(hasTarget: enabled))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .textCase(.uppercase)
+                    if !chosen.isEmpty {
+                        Text(HomeSelectionState.targetLabel(chosen: chosen))
+                            .font(.title3.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                        Text(HomeSelectionState.usedSubtitle(chosen: chosen, formatBytes: prefs.formatBytes))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Button {
+                    triggerSelectedScan(isAdmin: scanAsAdministrator)
+                } label: {
+                    EmptyView()
+                }
+                .buttonStyle(CircularScanButtonStyle(scanAsAdmin: scanAsAdministrator, isEnabled: enabled))
+                .disabled(!enabled)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityLabel("Scan")
+
+                Toggle("Scan as Administrator", isOn: $scanAsAdministrator)
+                    .toggleStyle(.checkbox)
+                    .disabled(!enabled)
+            }
+            .padding(.horizontal, 16)
+            Spacer(minLength: 16)
+            Text("100% Local · Metadata Only")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 16)
+        }
+        .frame(minWidth: 290, idealWidth: 340, maxWidth: 380)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
     }
 
     @ViewBuilder
@@ -159,13 +315,14 @@ public struct HomeView: View {
     }
 
     private func volumeCard(_ vol: DiskVolume) -> some View {
-        let isSelected = selectedVolumeIds.contains(vol.id)
+        let isSelected = tabManager.selectedVolumeIDs.contains(vol.id)
+        let isFocused = tabManager.focusedVolumeID == vol.id
         return HStack(spacing: 12) {
             Toggle("", isOn: Binding(
                 get: { isSelected },
                 set: { checked in
-                    if checked { selectedVolumeIds.insert(vol.id) }
-                    else { selectedVolumeIds.remove(vol.id) }
+                    if checked { tabManager.selectedVolumeIDs.insert(vol.id) }
+                    else { tabManager.selectedVolumeIDs.remove(vol.id) }
                 }
             ))
             .toggleStyle(.checkbox)
@@ -199,7 +356,6 @@ public struct HomeView: View {
                     }
                 }
 
-                // Segmented Capacity Bar (Used / Purgeable / Free)
                 GeometryReader { geo in
                     let total = max(1.0, Double(vol.totalBytes))
                     let usedW = geo.size.width * min(1.0, Double(vol.usedBytes) / total)
@@ -236,17 +392,19 @@ public struct HomeView: View {
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 10)
-                .fill(isSelected ? Color.accentColor.opacity(0.08) : Color(nsColor: .controlBackgroundColor))
+                .fill(isFocused ? Color.accentColor.opacity(0.14) : (isSelected ? Color.accentColor.opacity(0.06) : Color(nsColor: .controlBackgroundColor)))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(isSelected ? Color.accentColor.opacity(0.6) : Color.secondary.opacity(0.18), lineWidth: 1)
+                .strokeBorder(isFocused ? Color.accentColor : (isSelected ? Color.accentColor.opacity(0.45) : Color.secondary.opacity(0.18)), lineWidth: isFocused ? 2 : 1)
         )
         .contentShape(Rectangle())
-        .onTapGesture {
-            if isSelected { selectedVolumeIds.remove(vol.id) }
-            else { selectedVolumeIds.insert(vol.id) }
-        }
+        .onTapGesture { tabManager.focusedVolumeID = vol.id }
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            tabManager.focusedVolumeID = vol.id
+            scanSingle(vol)
+        })
+        .accessibilityAddTraits(isFocused ? .isSelected : [])
     }
 
     private func resolveThreads(for volume: DiskVolume?) -> UInt8 {
@@ -256,14 +414,71 @@ public struct HomeView: View {
         return volume?.mediaKind.recommendedThreads ?? 0
     }
 
+    private var hasScanTarget: Bool {
+        HomeSelectionState.scanEnabled(
+            selectedIDs: tabManager.selectedVolumeIDs,
+            focusedID: tabManager.focusedVolumeID
+        )
+    }
+
+    private var chosenVolumeBriefs: [HomeSelectionState.VolumeBrief] {
+        HomeSelectionState.chosenVolumes(
+            volumes: volumeMonitor.volumes.map {
+                HomeSelectionState.VolumeBrief(id: $0.id, name: $0.name, usedBytes: $0.usedBytes)
+            },
+            selectedIDs: tabManager.selectedVolumeIDs,
+            focusedID: tabManager.focusedVolumeID
+        )
+    }
+
+    private func scanSingle(_ vol: DiskVolume) {
+        startScan(paths: [vol.mountPath], displayName: vol.name, threads: resolveThreads(for: vol), isAdmin: false, mountPath: vol.mountPath)
+    }
+
+    private func startScan(paths: [String], displayName: String, threads: UInt8, isAdmin: Bool, mountPath: String?) {
+        tabManager.openScanTab(
+            targets: paths,
+            exclusions: prefs.excludedPaths,
+            threadCount: threads,
+            asAdmin: isAdmin,
+            displayName: displayName,
+            mountPath: mountPath
+        )
+    }
+
+    /// Up/Down move focus, Space toggles the focused checkbox, Return scans checked (else focused) drives.
+    private var keyboardBridge: some View {
+        Group {
+            Button("") { moveFocus(-1) }.keyboardShortcut(.upArrow, modifiers: [])
+            Button("") { moveFocus(1) }.keyboardShortcut(.downArrow, modifiers: [])
+            Button("") {
+                if let f = tabManager.focusedVolumeID {
+                    if tabManager.selectedVolumeIDs.contains(f) { tabManager.selectedVolumeIDs.remove(f) }
+                    else { tabManager.selectedVolumeIDs.insert(f) }
+                }
+            }.keyboardShortcut(.space, modifiers: [])
+        }
+        .hidden()
+    }
+
+    private func moveFocus(_ delta: Int) {
+        let ids = volumeMonitor.volumes.map(\.id)
+        guard !ids.isEmpty else { return }
+        let cur = tabManager.focusedVolumeID.flatMap { ids.firstIndex(of: $0) } ?? (delta > 0 ? -1 : ids.count)
+        tabManager.focusedVolumeID = ids[max(0, min(ids.count - 1, cur + delta))]
+    }
+
     private func triggerSelectedScan(isAdmin: Bool) {
-        let chosen = volumeMonitor.volumes.filter { selectedVolumeIds.contains($0.id) }
+        var chosen = volumeMonitor.volumes.filter { tabManager.selectedVolumeIDs.contains($0.id) }
+        if chosen.isEmpty, let f = tabManager.focusedVolumeID, let v = volumeMonitor.volumes.first(where: { $0.id == f }) {
+            chosen = [v]
+        }
         guard !chosen.isEmpty else { return }
         let paths = chosen.map(\.mountPath)
         let label = chosen.count == 1 ? chosen[0].name : "\(chosen.count) Disks"
         let threads = resolveThreads(for: chosen.first)
         let singleMount = chosen.count == 1 ? chosen[0].mountPath : nil
-        onStartScan(paths, label, threads, isAdmin, singleMount)
+        startScan(paths: paths, displayName: label, threads: threads, isAdmin: isAdmin, mountPath: singleMount)
     }
 
     private func openFolderPicker() {
@@ -310,6 +525,6 @@ public struct HomeView: View {
             return
         }
         let name = paths.count == 1 ? URL(fileURLWithPath: paths[0]).lastPathComponent : "\(paths.count) Folders"
-        onStartScan(paths, name, resolveThreads(for: nil), false, nil)
+        startScan(paths: paths, displayName: name, threads: resolveThreads(for: nil), isAdmin: false, mountPath: nil)
     }
 }

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.diamonddisk.app</id>
+  <name>DiamondDisk</name>
+  <summary>Fast, low-memory, 100% offline disk analyzer</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>DiamondDisk maps allocated disk space with a shared Rust scanner and native Linux UI.</p>
+  </description>
+  <launchable type="desktop-id">com.diamonddisk.app.desktop</launchable>
+  <url type="homepage">https://github.com/diamonddisk/diskdiamond</url>
+</component>

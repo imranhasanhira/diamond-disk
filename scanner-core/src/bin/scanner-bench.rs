@@ -9,12 +9,59 @@ use std::sync::Arc;
 use std::time::Instant;
 
 fn peak_rss_bytes() -> u64 {
-    let mut ru = unsafe { std::mem::zeroed::<libc::rusage>() };
-    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } == 0 {
-        // On macOS, ru_maxrss is reported in bytes.
-        ru.ru_maxrss as u64
-    } else {
+    #[cfg(unix)]
+    {
+        let mut ru = unsafe { std::mem::zeroed::<libc::rusage>() };
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } == 0 {
+            // On macOS, ru_maxrss is reported in bytes.
+            ru.ru_maxrss as u64
+        } else {
+            0
+        }
+    }
+    #[cfg(not(unix))]
+    {
         0
+    }
+}
+
+fn current_rss_bytes() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct TimeValue {
+            seconds: i32,
+            microseconds: i32,
+        }
+        #[repr(C)]
+        #[derive(Default)]
+        struct MachTaskBasicInfo {
+            virtual_size: u64,
+            resident_size: u64,
+            resident_size_max: u64,
+            user_time: TimeValue,
+            system_time: TimeValue,
+            policy: i32,
+            suspend_count: i32,
+        }
+        extern "C" {
+            fn mach_task_self() -> u32;
+            fn task_info(task: u32, flavor: u32, info: *mut MachTaskBasicInfo, count: *mut u32) -> i32;
+        }
+        let mut info = MachTaskBasicInfo::default();
+        let mut count = (std::mem::size_of::<MachTaskBasicInfo>() / 4) as u32;
+        // MACH_TASK_BASIC_INFO = 20
+        let rc = unsafe { task_info(mach_task_self(), 20, &mut info, &mut count) };
+        if rc == 0 {
+            info.resident_size
+        } else {
+            0
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        peak_rss_bytes()
     }
 }
 
@@ -24,6 +71,7 @@ fn main() {
     let mut threads: u8 = 0;
     let mut excludes = FxHashSet::default();
     let mut json = false;
+    let mut print_rss = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -39,6 +87,10 @@ fn main() {
             "--exclude" if i + 1 < args.len() => {
                 excludes.insert(args[i + 1].as_bytes().to_vec());
                 i += 2;
+            }
+            "--print-rss" => {
+                print_rss = true;
+                i += 1;
             }
             "--json" => {
                 json = true;
@@ -62,7 +114,9 @@ fn main() {
         Arc::clone(&progress),
         cancel,
     );
+    let rss_pre_merge = current_rss_bytes();
     let tree = ScanTree::merge(arenas, vol_used);
+    let rss_post_merge = current_rss_bytes();
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let files = progress.files_scanned.load(Ordering::Relaxed);
@@ -75,10 +129,31 @@ fn main() {
         0.0
     };
     let rss = peak_rss_bytes();
+    let mem = tree.memory_breakdown();
+    let per_m = if nodes > 0 {
+        mem.total_bytes as f64 / (nodes as f64 / 1_000_000.0) / (1024.0 * 1024.0)
+    } else {
+        0.0
+    };
+    if print_rss {
+        eprintln!(
+            "columns(bytes): size_lo={} large_sizes={} parent={} name_ref={} name_len={} flags={} dirs={} names_compressed={} names_offsets={} total={} ({:.1} MB per 1M nodes)",
+            mem.size_lo_bytes, mem.large_sizes_bytes, mem.parent_bytes, mem.name_ref_bytes,
+            mem.name_len_bytes, mem.flags_bytes, mem.dirs_bytes, mem.names_compressed_bytes,
+            mem.names_offsets_bytes, mem.total_bytes, per_m
+        );
+    }
+    let (rss_pre, rss_post, rss_freed) = if print_rss {
+        drop(tree);
+        scanner_core::tree::release_unused_memory();
+        (rss_pre_merge, rss_post_merge, current_rss_bytes())
+    } else {
+        (0, 0, 0)
+    };
 
     if json {
         println!(
-            "{{\"path\":\"{}\",\"state\":{:?},\"elapsed_ms\":{:.2},\"files\":{},\"nodes\":{},\"files_per_sec\":{:.0},\"allocated_bytes\":{},\"denied_count\":{},\"peak_rss_bytes\":{}}}",
+            "{{\"path\":\"{}\",\"state\":{:?},\"elapsed_ms\":{:.2},\"files\":{},\"nodes\":{},\"files_per_sec\":{:.0},\"allocated_bytes\":{},\"denied_count\":{},\"peak_rss_bytes\":{},\"rss_pre_merge\":{},\"rss_post_merge\":{},\"rss_post_free\":{},\"tree_bytes\":{}}}",
             target_path.replace('"', "\\\""),
             format!("{:?}", state),
             elapsed_ms,
@@ -87,7 +162,11 @@ fn main() {
             files_per_sec,
             bytes,
             denied,
-            rss
+            rss,
+            rss_pre,
+            rss_post,
+            rss_freed,
+            mem.total_bytes
         );
     } else {
         println!(

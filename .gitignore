@@ -1,4 +1,20 @@
-build/*
-mac-app/.build/*
+# Build outputs
+target/
+**/target/
+**/target-linux/
+.build/
+mac-app/.build/
+build/
+dist/
+windows-app/**/bin/
+windows-app/**/obj/
+scanner-core/target/
+scanner-core/target-linux/
+linux-app/target/
 
-scanner-core/target/*
+# OS / editor
+.DS_Store
+*.swp
+*~
+.idea/
+.vscode/

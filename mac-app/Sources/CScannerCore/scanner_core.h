@@ -1,85 +1,286 @@
+#ifndef SCANNER_CORE_H
+#define SCANNER_CORE_H
+
 #pragma once
 
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
+#define DD_FLAG_DIR         FLAG_DIR
+#define DD_FLAG_HIDDEN      FLAG_HIDDEN
+#define DD_FLAG_SYMLINK     FLAG_SYMLINK
+#define DD_FLAG_PERM_DENIED FLAG_PERM_DENIED
+#define DD_FLAG_PURGEABLE   FLAG_PURGEABLE
+#define DD_FLAG_SIP         FLAG_SIP
+#define DD_FLAG_DELETED     FLAG_DELETED
+#define DD_FLAG_VIRTUAL     FLAG_VIRTUAL
+#define DD_FLAG_PACKAGE     FLAG_PACKAGE
+
+size_t scanner_malloc_zone_pressure_relief(void);
+
+
+/**
+ * 256 KB scratch buffer length in `u64` words (8-byte aligned).
+ */
+#define BULK_BUF_WORDS ((256 * 1024) / 8)
+
+#define SCANNER_CORE_VERSION 65536
+
+/**
+ * Maximum uncompressed size of a single filename block (64 KiB).
+ */
+#define BLOCK_SIZE 65536
+
+#define FLAG_DIR (1 << 0)
+
+#define FLAG_HIDDEN (1 << 1)
+
+#define FLAG_SYMLINK (1 << 2)
+
+#define FLAG_PERM_DENIED (1 << 3)
+
+#define FLAG_PURGEABLE (1 << 4)
+
+#define FLAG_SIP (1 << 5)
+
+#define FLAG_DELETED (1 << 6)
+
+#define FLAG_VIRTUAL (1 << 7)
+
+#define FLAG_PACKAGE (1 << 8)
+
+/**
+ * Sentinel parent value for synthetic root node (index 0).
+ */
+#define NO_PARENT UINT32_MAX
+
+/**
+ * Maximum arenas encodable in the top 4 bits of packed parent refs.
+ */
+#define MAX_ARENAS 16
+
+/**
+ * Maximum local nodes per arena (28 bits = 268,435,456).
+ */
+#define LOCAL_IDX_MASK 268435455
+
+#define MEDIA_SSD 0
+
+#define MEDIA_HDD 1
+
+#define MEDIA_REMOVABLE 2
+
+#define MEDIA_NETWORK 3
+
+#define MEDIA_OPTICAL 4
+
+#define MEDIA_VIRTUAL 5
+
+#define ATTR_ATTRIBUTE_LIST 32
+
+#define ATTR_FILE_NAME 48
+
+#define ATTR_DATA 128
+
+#define ATTR_END 4294967295
+
+#define ROOT_RECORD 5
+
+#define NS_POSIX 0
+
+#define NS_WIN32 1
+
+#define NS_DOS 2
+
+#define NS_WIN32_DOS 3
+
+#define MAX_D1 64
+
+#define MAX_D2 256
+
+/**
+ * "Other" overflow slot for depth-1 buckets (and direct files of scan roots).
+ */
+#define OTHER_D1 63
+
+/**
+ * Sentinel: bucket not assigned at this depth.
+ */
+#define NO_BUCKET UINT8_MAX
+
+/**
+ * Sentinel: directory is deeper than depth 2 (or d2 table full); contributes to d1 only.
+ */
+#define NO_D2 254
 
 typedef struct ScanHandle ScanHandle;
 
-typedef struct {
-    uint64_t size_bytes;
-    uint32_t parent;
-    uint32_t name_offset;
-    uint16_t name_len;
-    uint16_t flags;
-} FileNode;
-
-typedef struct {
-    const char* const* target_paths;
-    size_t             target_count;
-    const char* const* exclude_paths;
-    size_t             exclude_count;
-    uint8_t            thread_count; // 0 = auto (clamped to 1..=16)
+typedef struct ScanConfig {
+  const char *const *target_paths;
+  size_t target_count;
+  const char *const *exclude_paths;
+  size_t exclude_count;
+  uint8_t thread_count;
 } ScanConfig;
 
-typedef struct {
-    uint64_t files_scanned;
-    uint64_t bytes_scanned;
-    uint64_t total_volume_used_bytes; // 0 for sub-folder scans (indeterminate)
-    uint32_t permission_denied_count;
-    uint8_t  state;      // 0=Running, 1=Merging, 2=Done, 3=Cancelled, 4=Error
-    int32_t  error_code; // errno when state == 4 (e.g., EIO/ENXIO on eject)
+typedef struct ScanProgress {
+  uint64_t files_scanned;
+  uint64_t bytes_scanned;
+  uint64_t total_volume_used_bytes;
+  uint32_t permission_denied_count;
+  uint8_t state;
+  int32_t error_code;
 } ScanProgress;
 
-typedef struct {
-    uint64_t allocated_bytes;
-    uint32_t item_count; // >0 for directories, 1 for files
-    uint32_t parent_id;
-    uint16_t flags;
+typedef struct LivePreviewNode {
+  uint32_t name_offset;
+  uint16_t name_len;
+  uint8_t depth;
+  /**
+   * For depth-2 nodes: index of its depth-1 parent within the output array.
+   */
+  uint8_t parent_idx;
+  uint64_t bytes;
+} LivePreviewNode;
+
+/**
+ * C FFI transfer DTO for viewport slices (strictly 24 bytes).
+ */
+typedef struct FileNode {
+  uint64_t size_bytes;
+  uint32_t parent;
+  uint32_t name_offset;
+  uint16_t name_len;
+  uint16_t flags;
+} FileNode;
+
+typedef struct NodeSummary {
+  uint64_t allocated_bytes;
+  uint32_t item_count;
+  uint32_t parent_id;
+  uint16_t flags;
 } NodeSummary;
 
-// Flag constants matching Rust node::FLAG_*
-#define DD_FLAG_DIR         (1u << 0)
-#define DD_FLAG_HIDDEN      (1u << 1)
-#define DD_FLAG_SYMLINK     (1u << 2)
-#define DD_FLAG_PERM_DENIED (1u << 3)
-#define DD_FLAG_PURGEABLE   (1u << 4)
-#define DD_FLAG_SIP         (1u << 5)
-#define DD_FLAG_DELETED     (1u << 6)
-#define DD_FLAG_VIRTUAL     (1u << 7)
-#define DD_FLAG_PACKAGE     (1u << 8)
+typedef struct RescanProgress {
+  uint64_t files_scanned;
+  uint64_t bytes_scanned;
+  uint8_t running;
+} RescanProgress;
 
-// Lifecycle, Control & Zero-Copy Shared Memory Handoff
-uint32_t    scanner_version(void);
-ScanHandle* scanner_start(const ScanConfig* config);
-void        scanner_poll_progress(const ScanHandle* handle, ScanProgress* out_progress);
-void        scanner_cancel(ScanHandle* handle);
-void        scanner_free(ScanHandle* handle);
-bool        scanner_write_snapshot_fd(const ScanHandle* handle, int fd);
-ScanHandle* scanner_open_mmap_fd(int fd);
+/**
+ * Fixed-layout volume record for `scanner_list_volumes`.
+ */
+typedef struct VolumeInfoC {
+  uint8_t mount_path[512];
+  uint8_t display_name[256];
+  uint8_t filesystem[64];
+  uint64_t total_bytes;
+  uint64_t used_bytes;
+  uint64_t free_bytes;
+  uint64_t purgeable_bytes;
+  uint8_t media_class;
+  uint8_t read_only;
+  uint8_t recommended_threads;
+  uint8_t _pad;
+} VolumeInfoC;
 
-// Viewport-Only Tree Queries (Zero-Copy Reads)
-// Note: scanner_get_node_name and scanner_get_full_path write raw UTF-8 (no NUL)
-// and return the exact byte length required. If out_buf == NULL or buf_len == 0,
-// they return required length without writing; otherwise they copy min(len, buf_len).
-size_t      scanner_get_children(const ScanHandle* handle, uint32_t parent_node_id,
-                                 uint32_t offset, uint32_t limit, bool include_hidden,
-                                 FileNode* out_nodes, uint32_t* out_node_ids);
-size_t      scanner_get_child_count(const ScanHandle* handle, uint32_t parent_node_id,
-                                    bool include_hidden);
-size_t      scanner_get_node_name(const ScanHandle* handle, uint32_t node_id,
-                                  uint8_t* out_buf, size_t buf_len);
-size_t      scanner_get_full_path(const ScanHandle* handle, uint32_t node_id,
-                                  uint8_t* out_buf, size_t buf_len);
-bool        scanner_get_node_summary(const ScanHandle* handle, uint32_t node_id,
-                                     NodeSummary* out_summary);
+/**
+ * On-demand File Inspector metadata.
+ */
+typedef struct InspectorMeta {
+  uint64_t allocated_bytes;
+  uint64_t logical_bytes;
+  uint64_t inode;
+  uint32_t link_count;
+  int64_t created_epoch;
+  int64_t modified_epoch;
+  uint32_t mode_or_attrs;
+} InspectorMeta;
 
-// In-Memory Search & Live Mutation
-size_t      scanner_search(const ScanHandle* handle, const char* query,
-                           uint64_t min_size, uint16_t required_flags,
-                           bool include_hidden, uint32_t max_results,
-                           uint32_t* out_node_ids);
-bool        scanner_mark_deleted(ScanHandle* handle, uint32_t node_id);
-bool        scanner_rescan_node(ScanHandle* handle, uint32_t node_id);
-size_t      scanner_get_denied_nodes(const ScanHandle* handle, uint32_t offset,
-                                     uint32_t limit, uint32_t* out_node_ids);
+uint32_t scanner_version(void);
+
+struct ScanHandle *scanner_start(const struct ScanConfig *config);
+
+void scanner_poll_progress(const struct ScanHandle *handle, struct ScanProgress *out_progress);
+
+size_t scanner_poll_live_preview(const struct ScanHandle *handle,
+                                 struct LivePreviewNode *out_nodes,
+                                 size_t max_nodes,
+                                 uint8_t *out_name_buf,
+                                 size_t name_buf_len);
+
+void scanner_cancel(struct ScanHandle *handle);
+
+void scanner_free(struct ScanHandle *handle);
+
+bool scanner_write_snapshot_fd(const struct ScanHandle *handle, int fd);
+
+struct ScanHandle *scanner_open_mmap_fd(int fd);
+
+size_t scanner_get_children(const struct ScanHandle *handle,
+                            uint32_t parent_node_id,
+                            uint32_t offset,
+                            uint32_t limit,
+                            bool include_hidden,
+                            struct FileNode *out_nodes,
+                            uint32_t *out_node_ids);
+
+size_t scanner_get_child_count(const struct ScanHandle *handle,
+                               uint32_t parent_node_id,
+                               bool include_hidden);
+
+size_t scanner_get_node_name(const struct ScanHandle *handle,
+                             uint32_t node_id,
+                             uint8_t *out_buf,
+                             size_t buf_len);
+
+size_t scanner_get_full_path(const struct ScanHandle *handle,
+                             uint32_t node_id,
+                             uint8_t *out_buf,
+                             size_t buf_len);
+
+bool scanner_get_node_summary(const struct ScanHandle *handle,
+                              uint32_t node_id,
+                              struct NodeSummary *out_summary);
+
+size_t scanner_search(const struct ScanHandle *handle,
+                      const char *query,
+                      uint64_t min_size,
+                      uint16_t required_flags,
+                      bool include_hidden,
+                      uint32_t max_results,
+                      uint32_t *out_node_ids);
+
+bool scanner_mark_deleted(struct ScanHandle *handle, uint32_t node_id);
+
+bool scanner_rescan_node(struct ScanHandle *handle, uint32_t node_id);
+
+void scanner_poll_rescan_progress(const struct ScanHandle *handle,
+                                  struct RescanProgress *out_progress);
+
+bool scanner_rescan_in_progress(const struct ScanHandle *handle);
+
+size_t scanner_get_denied_nodes(const struct ScanHandle *handle,
+                                uint32_t offset,
+                                uint32_t limit,
+                                uint32_t *out_node_ids);
+
+size_t scanner_list_volumes(struct VolumeInfoC *out, size_t max_count);
+
+/**
+ * Returns 0 = safe, 1 = soft warning, 2 = hard blocked.
+ */
+uint8_t scanner_evaluate_safety(const char *path,
+                                uint16_t flags,
+                                bool is_read_only,
+                                bool is_ejected);
+
+bool scanner_get_inspector_meta(const char *path, struct InspectorMeta *out_meta);
+
+bool scanner_write_snapshot_named(const struct ScanHandle *handle, const char *mapping_name_utf8);
+
+struct ScanHandle *scanner_open_mmap_named(const char *mapping_name_utf8);
+
+#endif  /* SCANNER_CORE_H */

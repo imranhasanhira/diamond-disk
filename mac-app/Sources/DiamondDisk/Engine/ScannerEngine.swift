@@ -86,7 +86,33 @@ public protocol ScannerEngineProtocol: AnyObject {
     func search(query: String, minSize: UInt64, requiredFlags: UInt16, includeHidden: Bool, maxResults: UInt32) -> [UInt32]
     @discardableResult func markDeleted(nodeId: UInt32) -> Bool
     @discardableResult func rescanNode(nodeId: UInt32) -> Bool
+    func pollRescanProgress() -> (files: UInt64, bytes: UInt64, running: Bool)
     func getDeniedNodes(offset: UInt32, limit: UInt32) -> [UInt32]
+    /// Lock-free depth-1/2 byte buckets of an in-flight scan (empty when unsupported).
+    func pollLivePreview() -> [LivePreviewBucket]
+    /// Idempotent: cancels any running scan and frees the native arena immediately.
+    func close()
+}
+
+public extension ScannerEngineProtocol {
+    func pollLivePreview() -> [LivePreviewBucket] { [] }
+    func pollRescanProgress() -> (files: UInt64, bytes: UInt64, running: Bool) { (0, 0, false) }
+    func close() {}
+}
+
+/// One depth-1 or depth-2 directory bucket from `scanner_poll_live_preview`.
+public struct LivePreviewBucket: Equatable {
+    public var name: String
+    public var depth: Int
+    public var parentIndex: Int
+    public var bytes: UInt64
+
+    public init(name: String, depth: Int, parentIndex: Int, bytes: UInt64) {
+        self.name = name
+        self.depth = depth
+        self.parentIndex = parentIndex
+        self.bytes = bytes
+    }
 }
 
 /// Zero-copy Rust FFI wrapper with pre-allocated reusable scratch buffers.
@@ -98,6 +124,11 @@ public final class RustScannerEngine: ScannerEngineProtocol {
     private var nodeBuf: UnsafeMutableBufferPointer<FileNode>
     private var idBuf: UnsafeMutableBufferPointer<UInt32>
     private var utf8Buf: UnsafeMutableBufferPointer<UInt8>
+    private let previewNodeCapacity = 384
+    private let previewNameCapacity = 48 * 1024
+    private lazy var previewNodes = UnsafeMutableBufferPointer<LivePreviewNode>.allocate(capacity: previewNodeCapacity)
+    private lazy var previewNames = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: previewNameCapacity)
+    private var previewAllocated = false
 
     public init?(targetPaths: [String], excludePaths: [String] = [], threadCount: UInt8 = 0) {
         guard !targetPaths.isEmpty else { return nil }
@@ -150,14 +181,55 @@ public final class RustScannerEngine: ScannerEngineProtocol {
     }
 
     deinit {
-        if let h = handle {
-            scanner_cancel(h)
-            scanner_free(h)
-            handle = nil
-        }
+        close()
         nodeBuf.deallocate()
         idBuf.deallocate()
         utf8Buf.deallocate()
+        if previewAllocated {
+            previewNodes.deallocate()
+            previewNames.deallocate()
+        }
+    }
+
+    /// Idempotent teardown: cancels, joins, frees the Rust arena and nils the handle.
+    public func close() {
+        lock.lock()
+        let h = handle
+        lock.unlock()
+        guard let h else { return }
+        scanner_cancel(h)
+        // Rescan may still be inside the FFI call on another thread. Free waits in Rust too,
+        // but the pointer must stay alive until that call returns.
+        while scanner_rescan_in_progress(h) {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        if handle == h {
+            scanner_free(h)
+            handle = nil
+        }
+    }
+
+    public func pollLivePreview() -> [LivePreviewBucket] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return [] }
+        previewAllocated = true
+        let n = Int(scanner_poll_live_preview(h, previewNodes.baseAddress, previewNodeCapacity, previewNames.baseAddress, previewNameCapacity))
+        var out: [LivePreviewBucket] = []
+        out.reserveCapacity(n)
+        for i in 0..<n {
+            let node = previewNodes[i]
+            let raw = UnsafeBufferPointer(start: previewNames.baseAddress! + Int(node.name_offset), count: Int(node.name_len))
+            out.append(LivePreviewBucket(
+                name: String(decoding: raw, as: UTF8.self),
+                depth: Int(node.depth),
+                parentIndex: Int(node.parent_idx),
+                bytes: node.bytes
+            ))
+        }
+        return out
     }
 
     public func pollProgress() -> ScanProgressSnapshot {
@@ -289,10 +361,23 @@ public final class RustScannerEngine: ScannerEngineProtocol {
 
     @discardableResult
     public func rescanNode(nodeId: UInt32) -> Bool {
+        // Do not hold `lock` across the disk walk. UI reads use the same lock, and the
+        // Rust side releases the tree lock while the folder is scanned.
         lock.lock()
-        defer { lock.unlock() }
-        guard let h = handle else { return false }
+        let h = handle
+        lock.unlock()
+        guard let h else { return false }
         return scanner_rescan_node(h, nodeId)
+    }
+
+    public func pollRescanProgress() -> (files: UInt64, bytes: UInt64, running: Bool) {
+        lock.lock()
+        let h = handle
+        lock.unlock()
+        guard let h else { return (0, 0, false) }
+        var p = RescanProgress()
+        scanner_poll_rescan_progress(h, &p)
+        return (p.files_scanned, p.bytes_scanned, p.running != 0)
     }
 
     public func getDeniedNodes(offset: UInt32, limit: UInt32) -> [UInt32] {
@@ -397,7 +482,13 @@ public final class MockScannerEngine: ScannerEngineProtocol {
         nodes[nodeId] = n
         return true
     }
-    public func rescanNode(nodeId: UInt32) -> Bool { nodes[nodeId] != nil }
+    public var rescanDelay: TimeInterval = 0
+    public private(set) var rescanCalls = 0
+    public func rescanNode(nodeId: UInt32) -> Bool {
+        rescanCalls += 1
+        if rescanDelay > 0 { Thread.sleep(forTimeInterval: rescanDelay) }
+        return nodes[nodeId] != nil
+    }
     public func getDeniedNodes(offset: UInt32, limit: UInt32) -> [UInt32] {
         let s = min(Int(offset), denied.count)
         let e = min(s + Int(limit), denied.count)
@@ -405,21 +496,36 @@ public final class MockScannerEngine: ScannerEngineProtocol {
     }
 }
 
-/// Main-actor observable scan session polling `scanner_poll_progress` at 60Hz.
+/// Main-actor observable scan session polling `scanner_poll_progress` at 60Hz (2Hz when its tab
+/// is inactive) and `scanner_poll_live_preview` at 3.3Hz while its tab is active and scanning.
 @MainActor
 public final class ScanSession: ObservableObject {
     @Published public private(set) var progress = ScanProgressSnapshot()
     @Published public private(set) var elapsedSeconds: TimeInterval = 0
     @Published public private(set) var filesPerSecond: Double = 0
+    /// Synthetic tree built from live preview buckets (non-nil only while scanning).
+    @Published public private(set) var previewEngine: PreviewTreeEngine?
+    @Published public private(set) var previewVersion: Int = 0
 
     public let engine: ScannerEngineProtocol
     public let targetDisplayName: String
     public let isAdminScan: Bool
     public let scannedMountPath: String?
+    public private(set) var isTornDown = false
+
+    /// Inactive tabs only poll lightweight progress at 2Hz and skip live-preview work.
+    public var isActiveTab: Bool = true {
+        didSet {
+            guard oldValue != isActiveTab else { return }
+            if !isActiveTab { previewEngine = nil }
+            if timer != nil { restartTimer() }
+        }
+    }
 
     private var timer: Timer?
     private var startDate: Date = Date()
     private var activityToken: NSObjectProtocol?
+    private var lastPreviewPoll: Date = .distantPast
 
     public init(
         engine: ScannerEngineProtocol,
@@ -445,12 +551,22 @@ public final class ScanSession: ObservableObject {
         }
     }
 
+    private var isScanning: Bool {
+        progress.state == .running || progress.state == .merging
+    }
+
     private func beginPolling() {
         activityToken = ProcessInfo.processInfo.beginActivity(
             options: .userInitiated,
             reason: "Disk scan in progress"
         )
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        restartTimer()
+    }
+
+    private func restartTimer() {
+        timer?.invalidate()
+        let interval = isActiveTab ? 1.0 / 60.0 : 0.5
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.tick()
             }
@@ -458,14 +574,33 @@ public final class ScanSession: ObservableObject {
     }
 
     private func tick() {
+        guard !isTornDown else { return }
         let snap = engine.pollProgress()
         self.progress = snap
         let elapsed = max(0.001, Date().timeIntervalSince(startDate))
         self.elapsedSeconds = elapsed
         self.filesPerSecond = Double(snap.filesScanned) / elapsed
 
+        if isActiveTab, snap.state == .running || snap.state == .merging {
+            let now = Date()
+            if now.timeIntervalSince(lastPreviewPoll) >= 0.3 {
+                lastPreviewPoll = now
+                let buckets = engine.pollLivePreview()
+                if !buckets.isEmpty {
+                    previewEngine = PreviewTreeEngine(buckets: buckets, rootName: targetDisplayName)
+                    previewVersion += 1
+                }
+            }
+        }
+
         if snap.state != .running && snap.state != .merging {
             stopPolling()
+            if previewEngine != nil {
+                previewEngine = nil
+                previewVersion += 1
+            } else {
+                previewEngine = nil
+            }
         }
     }
 
@@ -481,6 +616,18 @@ public final class ScanSession: ObservableObject {
     public func cancel() {
         engine.cancel()
         stopPolling()
+        previewEngine = nil
         progress.state = .cancelled
+    }
+
+    /// Deterministic, idempotent teardown: invalidates timers, cancels the scan and frees the
+    /// Rust arena immediately (never relies on ARC `deinit` timing).
+    public func teardown() {
+        guard !isTornDown else { return }
+        isTornDown = true
+        stopPolling()
+        previewEngine = nil
+        engine.cancel()
+        engine.close()
     }
 }

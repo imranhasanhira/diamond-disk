@@ -21,7 +21,10 @@ public struct SunburstArc: Identifiable, Equatable {
 
 public enum SunburstHitResult: Equatable {
     case none
-    case centerBack
+    /// Top 1/3 of the center disk: `↑ Up`.
+    case centerUp
+    /// Bottom 2/3 of the center disk: current folder name & size.
+    case centerInfo
     case arc(SunburstArc)
 }
 
@@ -148,7 +151,9 @@ public struct SunburstLayout {
         let dy = Double(point.y - center.y)
         let r = hypot(dx, dy) / Double(maxRadius)
         if r <= Self.centerRadius {
-            return .centerBack
+            // Screen y grows downward: the cap above `centerY - R/3` is the Up zone.
+            let centerR = Self.centerRadius * Double(maxRadius)
+            return dy < -centerR / 3.0 ? .centerUp : .centerInfo
         }
         if r > 1.0 || rings.isEmpty {
             return .none

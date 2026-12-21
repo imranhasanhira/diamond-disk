@@ -1,48 +1,51 @@
 import SwiftUI
 
-/// Screen 3: Active Scanning Overlay with 60Hz telemetry, cancel, and EIO/ENXIO error state.
+/// Semi-transparent scanning HUD drawn over the live visualization.
 public struct ScanningOverlayView: View {
     @ObservedObject var session: ScanSession
     @ObservedObject var prefs: AppPreferences
-    public var onBackToDrives: () -> Void
+    public var onCancel: () -> Void
     @State private var lastDockUpdate: Date = .distantPast
 
-    public init(session: ScanSession, prefs: AppPreferences, onBackToDrives: @escaping () -> Void) {
+    public init(session: ScanSession, prefs: AppPreferences, onCancel: @escaping () -> Void) {
         self.session = session
         self.prefs = prefs
-        self.onBackToDrives = onBackToDrives
+        self.onCancel = onCancel
     }
 
     public var body: some View {
-        VStack(spacing: 24) {
-            if session.progress.state == .error {
-                errorStateCard
-            } else {
-                progressRingView
-                metricsRow
-                // Reserve fixed height so warning appearing/changing never shifts layout
-                Group {
-                    if session.progress.permissionDeniedCount > 0 {
-                        Label("\(session.progress.permissionDeniedCount) protected folders skipped so far", systemImage: "exclamationmark.triangle.fill")
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.orange)
-                    } else {
-                        Text(" ")
-                            .font(.callout)
+        ZStack {
+            Color.black.opacity(0.28)
+            VStack(spacing: 18) {
+                if session.progress.state == .error {
+                    errorStateCard
+                } else {
+                    progressRingView
+                    metricsRow
+                    Group {
+                        if session.progress.permissionDeniedCount > 0 {
+                            Label("\(session.progress.permissionDeniedCount) protected folders skipped so far", systemImage: "exclamationmark.triangle.fill")
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(.orange)
+                        } else {
+                            Text(" ")
+                                .font(.callout)
+                        }
                     }
+                    .frame(height: 24)
+                    Button("Cancel Scan (Esc)") {
+                        session.cancel()
+                        DockTileHelper.update(progress: nil, isAdmin: false)
+                        onCancel()
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    .keyboardShortcut(".", modifiers: .command)
                 }
-                .frame(height: 24)
-                Button("Cancel Scan (Esc)") {
-                    session.cancel()
-                    DockTileHelper.update(progress: nil, isAdmin: false)
-                    onBackToDrives()
-                }
-                .keyboardShortcut(.cancelAction)
-                .keyboardShortcut(".", modifiers: .command)
             }
+            .padding(28)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.12)))
         }
-        .padding(36)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: session.progress.bytesScanned) { _ in
             let now = Date()
             guard now.timeIntervalSince(lastDockUpdate) >= 0.25 else { return }
@@ -63,9 +66,9 @@ public struct ScanningOverlayView: View {
                 .foregroundStyle(.red)
             Text("Drive disconnected unexpectedly (errno \(session.progress.errorCode))")
                 .font(.headline)
-            Button("Back to Drives") {
+            Button("Home") {
                 DockTileHelper.update(progress: nil, isAdmin: false)
-                onBackToDrives()
+                onCancel()
             }
             .buttonStyle(.borderedProminent)
         }
