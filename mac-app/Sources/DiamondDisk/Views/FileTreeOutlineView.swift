@@ -22,11 +22,12 @@ public struct FileTreeOutlineView: NSViewRepresentable {
     public let showHidden: Bool
     public let versionToken: Int
     public let sizeUnitMode: SizeUnitMode
+    public var truncationMode: FilenameTruncationMode = .middle
     @Binding public var hoveredNodeId: UInt32?
     @Binding public var selectedNodeId: UInt32?
     public var onDrillDown: (UInt32) -> Void
     public var onClickHiddenSpace: () -> Void
-    public var onAddToCollector: (ScanNodeItem) -> Void
+    public var onMarkForTrash: (ScanNodeItem) -> Void
     public var onInspect: (ScanNodeItem) -> Void
     public var onRescan: (UInt32) -> Void
     public var onQuickLook: () -> Void
@@ -37,8 +38,7 @@ public struct FileTreeOutlineView: NSViewRepresentable {
 
     public func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
+        FileBrowserChrome.applyScroll(scroll)
 
         let outline = NSOutlineView()
         outline.usesAlternatingRowBackgroundColors = false
@@ -47,18 +47,17 @@ public struct FileTreeOutlineView: NSViewRepresentable {
         outline.headerView = NSTableHeaderView()
         outline.allowsMultipleSelection = false
         outline.indentationPerLevel = 16
+        outline.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
 
         let nameCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
         nameCol.title = "NAME"
-        nameCol.minWidth = 180
-        nameCol.resizingMask = .autoresizingMask
+        FileBrowserChrome.configureNameColumn(nameCol)
         outline.addTableColumn(nameCol)
         outline.outlineTableColumn = nameCol
 
         let sizeCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("size"))
         sizeCol.title = "SIZE"
-        sizeCol.width = 110
-        sizeCol.minWidth = 85
+        FileBrowserChrome.lockSizeColumn(sizeCol, mode: sizeUnitMode)
         outline.addTableColumn(sizeCol)
 
         outline.delegate = context.coordinator
@@ -78,11 +77,22 @@ public struct FileTreeOutlineView: NSViewRepresentable {
 
     public func updateNSView(_ nsView: NSScrollView, context: Context) {
         let coord = context.coordinator
-        let needsReload = coord.parent.rootNodeId != rootNodeId
-            || coord.parent.showHidden != showHidden
-            || coord.parent.versionToken != versionToken
+        let needsReload = BrowserReload.needed(
+            oldRoot: coord.parent.rootNodeId,
+            newRoot: rootNodeId,
+            oldHidden: coord.parent.showHidden,
+            newHidden: showHidden,
+            oldToken: coord.parent.versionToken,
+            newToken: versionToken,
+            oldEngine: ObjectIdentifier(coord.parent.engine),
+            newEngine: ObjectIdentifier(engine)
+        )
             || coord.parent.sizeUnitMode != sizeUnitMode
+            || coord.parent.truncationMode != truncationMode
         coord.parent = self
+        if let sizeCol = coord.outlineView?.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("size")) {
+            FileBrowserChrome.lockSizeColumn(sizeCol, mode: sizeUnitMode)
+        }
         if needsReload {
             coord.reloadRoot()
         }
@@ -93,11 +103,10 @@ public struct FileTreeOutlineView: NSViewRepresentable {
         weak var outlineView: NSOutlineView?
         private var rootChildren: [OutlineNodeItem] = []
         private let maxExpandFetch: UInt32 = 1_000
-        private let iconCache = NSCache<NSString, NSImage>()
+        private let iconCache = FileBrowserChrome.makeIconCache()
 
         init(parent: FileTreeOutlineView) {
             self.parent = parent
-            self.iconCache.countLimit = 256
         }
 
         func reloadRoot() {
@@ -156,8 +165,13 @@ public struct FileTreeOutlineView: NSViewRepresentable {
             } else {
                 img = NSWorkspace.shared.icon(for: .data)
             }
-            iconCache.setObject(img, forKey: key as NSString)
+            iconCache.setObject(img, forKey: key as NSString, cost: 16 * 16 * 4)
             return img
+        }
+
+        public func outlineViewItemDidCollapse(_ notification: Notification) {
+            guard let node = notification.userInfo?["NSObject"] as? OutlineNodeItem else { return }
+            node.cachedChildren = nil
         }
 
         // MARK: - NSOutlineViewDataSource
@@ -196,7 +210,7 @@ public struct FileTreeOutlineView: NSViewRepresentable {
                     iv.translatesAutoresizingMaskIntoConstraints = false
                     let tf = NSTextField(labelWithString: "")
                     tf.translatesAutoresizingMaskIntoConstraints = false
-                    tf.lineBreakMode = .byTruncatingMiddle
+                    tf.lineBreakMode = FileBrowserChrome.lineBreakMode(parent.truncationMode)
                     v.addSubview(iv)
                     v.addSubview(tf)
                     v.imageView = iv
@@ -221,6 +235,8 @@ public struct FileTreeOutlineView: NSViewRepresentable {
                 else if info.isSymlink { suffix = " [LNK]" }
                 cell.textField?.stringValue = info.name + suffix
                 cell.textField?.textColor = info.isPermDenied ? .systemOrange : (info.isHidden ? .secondaryLabelColor : .labelColor)
+                FileBrowserChrome.applyTruncation(cell, mode: parent.truncationMode)
+                cell.toolTip = info.name
                 return cell
             } else {
                 let id = NSUserInterfaceItemIdentifier("TreeSizeCell")
@@ -277,7 +293,7 @@ public struct FileTreeOutlineView: NSViewRepresentable {
             menu.addItem(withTitle: "Reveal in Finder", action: #selector(ctxReveal), keyEquivalent: "r").target = self
             menu.addItem(withTitle: "Copy Path", action: #selector(ctxCopyPath), keyEquivalent: "c").target = self
             menu.addItem(.separator())
-            menu.addItem(withTitle: "Add to Collector", action: #selector(ctxCollector), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Mark for Trash", action: #selector(ctxMarkForTrash), keyEquivalent: "").target = self
             menu.addItem(withTitle: "Get Info", action: #selector(ctxInspect), keyEquivalent: "i").target = self
             if let node = clickedNode(), node.item.isDir && !node.item.isVirtual {
                 menu.addItem(withTitle: "Rescan Folder", action: #selector(ctxRescan), keyEquivalent: "").target = self
@@ -301,9 +317,9 @@ public struct FileTreeOutlineView: NSViewRepresentable {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(path, forType: .string)
         }
-        @objc func ctxCollector() {
+        @objc func ctxMarkForTrash() {
             guard let node = clickedNode() else { return }
-            parent.onAddToCollector(node.item)
+            parent.onMarkForTrash(node.item)
         }
         @objc func ctxInspect() {
             guard let node = clickedNode() else { return }

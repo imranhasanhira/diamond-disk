@@ -53,7 +53,7 @@ public struct FileInspectorPopover: View {
     public let fullPath: String
     public let summary: ScanNodeSummary?
     public let formatBytes: (UInt64) -> String
-    public let onAddToCollector: () -> Void
+    public let onMarkForTrash: () -> Void
     public let onDone: () -> Void
 
     @State private var statDetail = FileStatDetail()
@@ -87,7 +87,7 @@ public struct FileInspectorPopover: View {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: fullPath)])
                 }
                 Spacer()
-                Button("Add to Collector", action: onAddToCollector)
+                Button("Mark for Trash", action: onMarkForTrash)
                     .disabled(item.isVirtual)
             }
         }

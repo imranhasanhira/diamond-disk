@@ -40,11 +40,52 @@ public enum AppThemeMode: String, CaseIterable, Identifiable {
     public var id: String { rawValue }
 }
 
+/// Pane layout: both panes, visualization only, or file explorer only.
 public enum AnalysisViewMode: String, CaseIterable, Identifiable {
     case split = "Split"
-    case ring = "Ring"
-    case list = "List"
+    case left = "Left"
+    case right = "Right"
     public var id: String { rawValue }
+
+    /// Maps persisted values (including legacy `Ring` / `List`) to the current cases.
+    public static func from(raw: String) -> AnalysisViewMode {
+        switch raw {
+        case "Ring": return .left
+        case "List": return .right
+        default: return AnalysisViewMode(rawValue: raw) ?? .split
+        }
+    }
+}
+
+public enum VisualizationKind: String, CaseIterable, Identifiable {
+    case sunburst = "Sunburst"
+    case treemap = "Treemap"
+    case circlePacking = "Circle Packing"
+    case icicle = "Icicle"
+    public var id: String { rawValue }
+
+    public var symbol: String {
+        switch self {
+        case .sunburst: return "chart.pie"
+        case .treemap: return "square.grid.2x2"
+        case .circlePacking: return "circle.hexagongrid"
+        case .icicle: return "chart.bar.doc.horizontal"
+        }
+    }
+}
+
+public enum FilenameTruncationMode: String, CaseIterable, Identifiable {
+    case middle = "middle"
+    case tail = "tail"
+    case scrollName = "scroll"
+    public var id: String { rawValue }
+    public var label: String {
+        switch self {
+        case .middle: return "Truncate Middle (first…last)"
+        case .tail: return "Truncate End"
+        case .scrollName: return "Scroll Long Names"
+        }
+    }
 }
 
 public enum BrowserDisplayMode: String, CaseIterable, Identifiable {
@@ -78,9 +119,22 @@ public final class AppPreferences: ObservableObject {
     @AppStorage("hasCompletedOnboarding") public var hasCompletedOnboarding: Bool = false
     @AppStorage("analysisViewMode") public var analysisViewModeRaw: String = AnalysisViewMode.split.rawValue
     @AppStorage("browserDisplayMode") public var browserDisplayModeRaw: String = BrowserDisplayMode.tree.rawValue
+    @AppStorage("visualizationKind") public var visualizationKindRaw: String = VisualizationKind.sunburst.rawValue
+    @AppStorage("filenameTruncationMode") public var filenameTruncationModeRaw: String = FilenameTruncationMode.middle.rawValue
+    @AppStorage("suppressLimitedAccessPrompt") public var suppressLimitedAccessPrompt: Bool = false
+
+    public var visualizationKind: VisualizationKind {
+        get { VisualizationKind(rawValue: visualizationKindRaw) ?? .sunburst }
+        set { visualizationKindRaw = newValue.rawValue; objectWillChange.send() }
+    }
+
+    public var filenameTruncationMode: FilenameTruncationMode {
+        get { FilenameTruncationMode(rawValue: filenameTruncationModeRaw) ?? .middle }
+        set { filenameTruncationModeRaw = newValue.rawValue; objectWillChange.send() }
+    }
 
     public var analysisViewMode: AnalysisViewMode {
-        get { AnalysisViewMode(rawValue: analysisViewModeRaw) ?? .split }
+        get { AnalysisViewMode.from(raw: analysisViewModeRaw) }
         set { analysisViewModeRaw = newValue.rawValue; objectWillChange.send() }
     }
 

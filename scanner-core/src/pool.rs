@@ -1,10 +1,10 @@
 //! Adaptive LIFO work-stealing thread pool built on `crossbeam-deque`.
 
-use crate::bulk::{self, BulkBuffer};
-use crate::fallback;
-use crate::fd::{lstat_path, open_dir_safe, raise_nofile_limit, DirErrorKind};
-use crate::mounts::MountPolicy;
 use crate::node::{ThreadArena, FLAG_DIR, FLAG_HIDDEN, FLAG_PACKAGE, FLAG_PERM_DENIED, MAX_ARENAS, NO_PARENT};
+use crate::platform::{
+    self, join_child_path, path_dev, raise_nofile_limit, scan_directory, DirErrorKind, MountPolicy,
+    ScanScratch,
+};
 use crate::progress::{ProgressCounters, ScanState};
 use crossbeam_deque::{Injector, Steal, Worker};
 use rustc_hash::FxHashSet;
@@ -17,6 +17,8 @@ pub struct DirTask {
     pub parent_packed_ref: u32,
     pub path: Vec<u8>,
     pub expected_dev: u64,
+    pub preview_d1: u8,
+    pub preview_d2: u8,
 }
 
 /// Resolves `thread_count`: `0` = auto `min(available_parallelism, 10)`, clamped to `1..=16`.
@@ -33,18 +35,6 @@ pub fn resolve_thread_count(requested: u8) -> usize {
     raw.clamp(1, MAX_ARENAS)
 }
 
-#[inline]
-fn join_child_path(parent: &[u8], name: &[u8]) -> Vec<u8> {
-    let needs_slash = !parent.ends_with(b"/");
-    let mut out = Vec::with_capacity(parent.len() + usize::from(needs_slash) + name.len());
-    out.extend_from_slice(parent);
-    if needs_slash {
-        out.push(b'/');
-    }
-    out.extend_from_slice(name);
-    out
-}
-
 /// Runs a parallel work-stealing scan across `target_paths`, returning the collected
 /// per-worker arenas and whether the scan finished cleanly, was cancelled, or errored.
 pub fn run_scan(
@@ -54,6 +44,14 @@ pub fn run_scan(
     progress: Arc<ProgressCounters>,
     cancel_flag: Arc<AtomicBool>,
 ) -> (Vec<ThreadArena>, ScanState) {
+    #[cfg(target_os = "windows")]
+    if target_paths.len() == 1 {
+        if let Some(arena) = platform::try_mft_scan(&target_paths[0]) {
+            progress.set_state(ScanState::Done);
+            return (vec![arena], ScanState::Done);
+        }
+    }
+
     raise_nofile_limit();
 
     let workers_n = resolve_thread_count(thread_count);
@@ -86,7 +84,7 @@ pub fn run_scan(
         if excludes.contains(&norm) {
             continue;
         }
-        let dev = lstat_path(&norm).map(|s| s.st_dev as u64).unwrap_or(0);
+        let dev = path_dev(&norm).unwrap_or(0);
         let mut flags = FLAG_DIR;
         if norm.starts_with(b".") {
             flags |= FLAG_HIDDEN;
@@ -100,6 +98,8 @@ pub fn run_scan(
             parent_packed_ref: pref,
             path: norm,
             expected_dev: dev,
+            preview_d1: crate::preview::NO_BUCKET,
+            preview_d2: crate::preview::NO_BUCKET,
         });
     }
 
@@ -166,7 +166,7 @@ fn worker_loop(
     progress: Arc<ProgressCounters>,
     cancel_flag: Arc<AtomicBool>,
 ) -> ThreadArena {
-    let mut bulk_buf = BulkBuffer::new();
+    let mut scratch = ScanScratch::new();
     let mut is_active = false;
 
     loop {
@@ -239,96 +239,76 @@ fn worker_loop(
             parent_packed_ref,
             path,
             expected_dev,
+            preview_d1,
+            preview_d2,
         } = task;
 
         if cancel_flag.load(Ordering::Relaxed) {
             break;
         }
 
-        let owned_fd = match open_dir_safe(&path) {
-            Ok(fd) => fd,
-            Err(DirErrorKind::PermDenied) => {
-                let (_, local_idx) = crate::node::unpack_ref(parent_packed_ref);
-                let (pa, _) = crate::node::unpack_ref(parent_packed_ref);
-                if pa == arena.arena_id && (local_idx as usize) < arena.nodes.len() {
-                    arena.nodes[local_idx as usize].flags |= FLAG_PERM_DENIED;
-                } else {
-                    // Mark a lightweight denied indicator if stolen across arenas (rare).
-                    arena.push_node(parent_packed_ref, b"<restricted>", 0, FLAG_PERM_DENIED | FLAG_DIR);
-                }
-                progress.flush_dir(0, 0, 1);
-                continue;
-            }
-            Err(DirErrorKind::DeviceLost(code)) => {
-                progress.set_error(code);
-                cancel_flag.store(true, Ordering::Release);
-                let (_, cvar) = &*idle_lock;
-                cvar.notify_all();
-                break;
-            }
-            Err(_) => continue,
-        };
-
         let mut dir_files: u64 = 0;
         let mut dir_bytes: u64 = 0;
         let mut spawned_any = false;
 
-        let mut handle_entry = |entry: bulk::DirEntry<'_>| {
-            let local_idx =
-                arena.push_node(parent_packed_ref, entry.name, entry.alloc_bytes, entry.flags);
+        let scan_res = {
+            let mut handle_entry = |entry: platform::DirEntry<'_>| {
+                let local_idx =
+                    arena.push_node(parent_packed_ref, entry.name, entry.alloc_bytes, entry.flags);
 
-            if (entry.flags & FLAG_DIR) != 0 {
-                let child_path = join_child_path(&path, entry.name);
-                if excludes.contains(&child_path) || mount_policy.is_explicitly_skipped(&child_path) {
-                    return;
-                }
-                let child_dev = if mount_policy.needs_dev_check(&child_path) {
-                    let dev = lstat_path(&child_path)
-                        .map(|s| s.st_dev as u64)
-                        .unwrap_or(expected_dev);
-                    if !mount_policy.should_descend(&child_path, expected_dev, dev) {
+                if (entry.flags & FLAG_DIR) != 0 {
+                    let child_path = join_child_path(&path, entry.name);
+                    if excludes.contains(&child_path) || mount_policy.is_explicitly_skipped(&child_path)
+                    {
                         return;
                     }
-                    dev
+                    let child_dev = if mount_policy.needs_dev_check(&child_path) {
+                        let dev = path_dev(&child_path).unwrap_or(expected_dev);
+                        if !mount_policy.should_descend(&child_path, expected_dev, dev) {
+                            return;
+                        }
+                        dev
+                    } else {
+                        expected_dev
+                    };
+                    let child_pref = arena.packed_ref(local_idx);
+                    let (c1, c2) = if preview_d1 == crate::preview::NO_BUCKET {
+                        (progress.preview.register_d1(entry.name), crate::preview::NO_BUCKET)
+                    } else if preview_d2 == crate::preview::NO_BUCKET {
+                        (preview_d1, progress.preview.register_d2(preview_d1, entry.name))
+                    } else {
+                        (preview_d1, preview_d2)
+                    };
+                    local.push(DirTask {
+                        parent_packed_ref: child_pref,
+                        path: child_path,
+                        expected_dev: child_dev,
+                        preview_d1: c1,
+                        preview_d2: c2,
+                    });
+                    spawned_any = true;
                 } else {
-                    expected_dev
-                };
-                let child_pref = arena.packed_ref(local_idx);
-                local.push(DirTask {
-                    parent_packed_ref: child_pref,
-                    path: child_path,
-                    expected_dev: child_dev,
-                });
-                spawned_any = true;
-            } else {
-                dir_files += 1;
-                dir_bytes += entry.alloc_bytes;
-                if entry.link_count > 1 && entry.file_id != 0 {
-                    arena.record_hardlink(expected_dev, entry.file_id, local_idx);
+                    dir_files += 1;
+                    dir_bytes += entry.alloc_bytes;
+                    if entry.link_count > 1 && entry.file_id != 0 {
+                        arena.record_hardlink(expected_dev, entry.file_id, local_idx);
+                    }
                 }
-            }
+            };
+            scan_directory(&path, &mut scratch, &mut handle_entry)
         };
 
-        let bulk_res = bulk::scan_dir(owned_fd.as_raw_fd(), &mut bulk_buf, &mut handle_entry);
-        match bulk_res {
+        match scan_res {
             Ok(()) => {}
-            Err(DirErrorKind::BulkUnsupported) => {
-                // Re-open isn't needed since we still own `owned_fd`; rewind? `fallback::scan_dir` takes OwnedFd.
-                let _ = unsafe { libc::lseek(owned_fd.as_raw_fd(), 0, libc::SEEK_SET) };
-                match fallback::scan_dir(owned_fd, &mut handle_entry) {
-                    Ok(()) => {}
-                    Err(DirErrorKind::DeviceLost(code)) => {
-                        progress.set_error(code);
-                        cancel_flag.store(true, Ordering::Release);
-                        let (_, cvar) = &*idle_lock;
-                        cvar.notify_all();
-                        break;
-                    }
-                    Err(DirErrorKind::PermDenied) => {
-                        progress.flush_dir(0, 0, 1);
-                    }
-                    Err(_) => {}
+            Err(DirErrorKind::PermDenied) => {
+                let (_, local_idx) = crate::node::unpack_ref(parent_packed_ref);
+                let (pa, _) = crate::node::unpack_ref(parent_packed_ref);
+                if pa == arena.arena_id && (local_idx as usize) < arena.flags.len() {
+                    arena.flags[local_idx as usize] |= FLAG_PERM_DENIED;
+                } else {
+                    arena.push_node(parent_packed_ref, b"<restricted>", 0, FLAG_PERM_DENIED | FLAG_DIR);
                 }
+                progress.flush_dir(0, 0, 1);
             }
             Err(DirErrorKind::DeviceLost(code)) => {
                 progress.set_error(code);
@@ -336,15 +316,13 @@ fn worker_loop(
                 let (_, cvar) = &*idle_lock;
                 cvar.notify_all();
                 break;
-            }
-            Err(DirErrorKind::PermDenied) => {
-                progress.flush_dir(0, 0, 1);
             }
             Err(_) => {}
         }
 
         // Drop `path` implicitly here at end of loop iteration.
         progress.flush_dir(dir_files, dir_bytes, 0);
+        progress.preview.add_bytes(preview_d1, preview_d2, dir_bytes);
 
         if spawned_any {
             let (_, cvar) = &*idle_lock;

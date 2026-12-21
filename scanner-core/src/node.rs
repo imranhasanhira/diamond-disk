@@ -1,5 +1,8 @@
-//! Compact 24-byte `FileNode`, canonical bitflags, cross-arena parent encoding,
-//! package detection, and thread-local bump arena.
+//! Compact 24-byte `FileNode` FFI DTO, canonical bitflags, cross-arena parent encoding,
+//! package detection, and SoA + LZ4-blocked thread-local bump arena.
+
+use crate::names::BlockedNameWriter;
+use rustc_hash::FxHashMap;
 
 pub const FLAG_DIR: u16 = 1 << 0;
 pub const FLAG_HIDDEN: u16 = 1 << 1;
@@ -14,12 +17,13 @@ pub const FLAG_PACKAGE: u16 = 1 << 8;
 /// Sentinel parent value for synthetic root node (index 0).
 pub const NO_PARENT: u32 = u32::MAX;
 
-/// Maximum arenas encodable in the top 4 bits of `FileNode::parent`.
+/// Maximum arenas encodable in the top 4 bits of packed parent refs.
 pub const MAX_ARENAS: usize = 16;
 
 /// Maximum local nodes per arena (28 bits = 268,435,456).
 pub const LOCAL_IDX_MASK: u32 = 0x0FFF_FFFF;
 
+/// C FFI transfer DTO for viewport slices (strictly 24 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FileNode {
@@ -109,11 +113,18 @@ pub struct HardLinkCandidate {
     pub local_node_idx: u32,
 }
 
-/// Per-worker contiguous arena with zero per-file heap allocations in the hot loop.
+/// Per-worker SoA arena with 64 KiB LZ4-blocked filenames and zero per-file heap allocations.
 pub struct ThreadArena {
     pub arena_id: u8,
-    pub nodes: Vec<FileNode>,
-    pub names: Vec<u8>,
+    pub size_lo: Vec<u32>,
+    pub large_sizes: FxHashMap<u32, u64>,
+    pub parent: Vec<u32>,
+    pub name_ref: Vec<u32>,
+    pub name_len: Vec<u8>,
+    pub flags: Vec<u16>,
+    pub names: BlockedNameWriter,
+    /// Rare overflow map for names/target paths exceeding 255 UTF-8 bytes.
+    pub long_names: FxHashMap<u32, Box<[u8]>>,
     pub hardlink_candidates: Vec<HardLinkCandidate>,
 }
 
@@ -122,10 +133,26 @@ impl ThreadArena {
         debug_assert!((arena_id as usize) < MAX_ARENAS);
         Self {
             arena_id,
-            nodes: Vec::with_capacity(16_384),
-            names: Vec::with_capacity(512 * 1024),
+            size_lo: Vec::with_capacity(16_384),
+            large_sizes: FxHashMap::default(),
+            parent: Vec::with_capacity(16_384),
+            name_ref: Vec::with_capacity(16_384),
+            name_len: Vec::with_capacity(16_384),
+            flags: Vec::with_capacity(16_384),
+            names: BlockedNameWriter::new(),
+            long_names: FxHashMap::default(),
             hardlink_candidates: Vec::new(),
         }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.size_lo.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.size_lo.is_empty()
     }
 
     #[inline]
@@ -136,17 +163,21 @@ impl ThreadArena {
         size_bytes: u64,
         flags: u16,
     ) -> u32 {
-        let local_idx = self.nodes.len() as u32;
-        let name_offset = self.names.len() as u32;
-        let copy_len = name.len().min(u16::MAX as usize);
-        self.names.extend_from_slice(&name[..copy_len]);
-        self.nodes.push(FileNode {
-            size_bytes,
-            parent: parent_packed_ref,
-            name_offset,
-            name_len: copy_len as u16,
-            flags,
-        });
+        let local_idx = self.size_lo.len() as u32;
+        if size_bytes >= u32::MAX as u64 {
+            self.size_lo.push(u32::MAX);
+            self.large_sizes.insert(local_idx, size_bytes);
+        } else {
+            self.size_lo.push(size_bytes as u32);
+        }
+        self.parent.push(parent_packed_ref);
+        let (nref, nlen) = self.names.push(name);
+        self.name_ref.push(nref);
+        self.name_len.push(nlen);
+        if name.len() > u8::MAX as usize {
+            self.long_names.insert(local_idx, name.into());
+        }
+        self.flags.push(flags);
         local_idx
     }
 
@@ -164,11 +195,15 @@ impl ThreadArena {
         pack_ref(self.arena_id, local_idx)
     }
 
-    #[inline]
-    pub fn name_slice(&self, node: &FileNode) -> &[u8] {
-        let start = node.name_offset as usize;
-        let end = start + node.name_len as usize;
-        &self.names[start..end]
+    pub fn node_name(&self, local_idx: u32) -> Vec<u8> {
+        if let Some(long) = self.long_names.get(&local_idx) {
+            return long.to_vec();
+        }
+        let idx = local_idx as usize;
+        if idx >= self.name_ref.len() {
+            return Vec::new();
+        }
+        self.names.get(self.name_ref[idx], self.name_len[idx])
     }
 }
 
@@ -217,9 +252,9 @@ mod tests {
             let idx = arena.push_node(pack_ref(1, i), name.as_bytes(), i as u64 * 512, 0);
             assert_eq!(idx, i);
         }
-        assert_eq!(arena.nodes.len(), 100_000);
-        let first_name = std::str::from_utf8(arena.name_slice(&arena.nodes[0])).unwrap();
-        assert_eq!(first_name, "café_💎.txt");
-        assert_eq!(unpack_ref(arena.nodes[42].parent), (1, 42));
+        assert_eq!(arena.len(), 100_000);
+        let first_name = arena.node_name(0);
+        assert_eq!(std::str::from_utf8(&first_name).unwrap(), "café_💎.txt");
+        assert_eq!(unpack_ref(arena.parent[42]), (1, 42));
     }
 }

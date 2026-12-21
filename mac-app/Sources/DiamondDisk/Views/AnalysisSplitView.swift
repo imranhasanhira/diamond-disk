@@ -3,170 +3,65 @@ import AppKit
 import UniformTypeIdentifiers
 import CScannerCore
 
-/// Screen 4: Primary Analysis View combining 120Hz Sunburst + Tree/List/Icon Browser + Breadcrumbs + Collector.
+/// Primary analysis workspace: visualization pane, file explorer, and Trash Queue.
 public struct AnalysisSplitView: View {
-    public let session: ScanSession
+    @ObservedObject var tab: ScanTabSession
+    @ObservedObject var session: ScanSession
+    @ObservedObject var deletionManager: DeletionManager
     @ObservedObject var volumeMonitor: VolumeMonitor
     @ObservedObject var permissionManager: PermissionManager
     @ObservedObject var prefs: AppPreferences
-    public var onBackToDrives: () -> Void
+    public var onHome: () -> Void
     public var onRescanAsAdmin: () -> Void
-
-    @StateObject private var deletionManager = DeletionManager()
-
-    @State private var currentRootId: UInt32 = 1
-    @State private var backStack: [UInt32] = []
-    @State private var forwardStack: [UInt32] = []
-    @State private var hoveredNodeId: UInt32?
-    @State private var selectedNodeId: UInt32?
-    @State private var showHidden: Bool = true
-    @State private var versionToken: Int = 0
-    @State private var scrollToRowIndex: Int?
-    @State private var isVolumeEjected: Bool = false
 
     @State private var showSearch = false
     @State private var showHiddenSpace = false
     @State private var inspectorItem: ScanNodeItem?
-    @State private var deleteAlertMessage: String?
 
     public init(
-        session: ScanSession,
+        tab: ScanTabSession,
         volumeMonitor: VolumeMonitor,
         permissionManager: PermissionManager,
         prefs: AppPreferences,
-        onBackToDrives: @escaping () -> Void,
+        onHome: @escaping () -> Void,
         onRescanAsAdmin: @escaping () -> Void
     ) {
-        self.session = session
+        self.tab = tab
+        self._session = ObservedObject(wrappedValue: tab.session)
+        self._deletionManager = ObservedObject(wrappedValue: tab.deletionManager)
         self.volumeMonitor = volumeMonitor
         self.permissionManager = permissionManager
         self.prefs = prefs
-        self.onBackToDrives = onBackToDrives
+        self.onHome = onHome
         self.onRescanAsAdmin = onRescanAsAdmin
     }
 
-    private var currentLayout: SunburstLayout {
-        _ = versionToken
-        return SunburstLayout(engine: session.engine, rootId: currentRootId, includeHidden: showHidden)
+    private var isScanning: Bool {
+        session.progress.state == .running || session.progress.state == .merging
     }
 
-    private var breadcrumbs: [(id: UInt32, name: String)] {
-        var trail: [(UInt32, String)] = []
-        var cur: UInt32 = currentRootId
-        var guardCount = 0
-        while cur != 0 && cur != .max && guardCount < 64 {
-            let nm = session.engine.getNodeName(nodeId: cur)
-            let display = nm.isEmpty ? "/" : URL(fileURLWithPath: nm).lastPathComponent
-            trail.append((cur, display.isEmpty ? nm : display))
-            cur = session.engine.getNodeSummary(nodeId: cur)?.parentId ?? .max
-            guardCount += 1
-        }
-        return trail.reversed()
+    private var vizEngine: ScannerEngineProtocol {
+        session.previewEngine ?? session.engine
+    }
+
+    private var displayRootId: UInt32 {
+        session.previewEngine != nil ? 1 : tab.currentRootId
+    }
+
+    private var displayScanRootId: UInt32 {
+        session.previewEngine != nil ? 1 : tab.scanRootId
+    }
+
+    private var dataToken: Int {
+        tab.versionToken &+ session.previewVersion
     }
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Top Navigation Toolbar
-            HStack(spacing: 10) {
-                Button(action: onBackToDrives) {
-                    Image(systemName: "externaldrive")
-                }
-                .help("Back to Drives")
-
-                Button(action: goBack) { Image(systemName: "chevron.left") }
-                    .disabled(backStack.isEmpty)
-                    .keyboardShortcut("[", modifiers: .command)
-
-                Button(action: goForward) { Image(systemName: "chevron.right") }
-                    .disabled(forwardStack.isEmpty)
-                    .keyboardShortcut("]", modifiers: .command)
-
-                // Clickable Breadcrumb Bar
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(Array(breadcrumbs.enumerated()), id: \.offset) { idx, crumb in
-                            if idx > 0 {
-                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-                            }
-                            Button(crumb.name) {
-                                navigate(to: crumb.id)
-                            }
-                            .buttonStyle(.plain)
-                            .font(.callout.weight(idx == breadcrumbs.count - 1 ? .semibold : .regular))
-                        }
-                    }
-                }
-
-                if session.isAdminScan {
-                    Label("Admin", systemImage: "lock.shield.fill")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Color.orange.opacity(0.2)))
-                        .foregroundStyle(.orange)
-                }
-
-                Spacer()
-
-                Picker("", selection: $prefs.analysisViewModeRaw) {
-                    ForEach(AnalysisViewMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode.rawValue)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 150)
-
-                Picker("", selection: $prefs.browserDisplayModeRaw) {
-                    ForEach(BrowserDisplayMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode.rawValue)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 145)
-                .disabled(prefs.analysisViewMode == .ring)
-
-                Button {
-                    showHidden.toggle()
-                    prefs.showHiddenByDefault = showHidden
-                    versionToken += 1
-                } label: {
-                    Image(systemName: showHidden ? "eye.fill" : "eye.slash")
-                }
-                .help("Toggle Hidden Files (Cmd+Shift+.)")
-                .keyboardShortcut(".", modifiers: [.command, .shift])
-
-                Button {
-                    showSearch = true
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                }
-                .help("Search (Cmd+F)")
-                .keyboardShortcut("f", modifiers: .command)
-
-                Button {
-                    rescan(nodeId: currentRootId)
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .help("Rescan Current Folder (Cmd+R)")
-                .keyboardShortcut("r", modifiers: .command)
-                .disabled(isVolumeEjected)
-
-                Menu {
-                    Button("Export CSV…") { exportFile(asJSON: false) }
-                    Button("Export JSON…") { exportFile(asJSON: true) }
-                } label: {
-                    Image(systemName: "square.and.arrow.up")
-                }
-                .help("Export Scan Summary")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-
+            toolbar
             Divider()
 
-            // Conditional Ejected Volume Banner
-            if isVolumeEjected {
+            if tab.isVolumeEjected {
                 HStack(spacing: 8) {
                     Image(systemName: "eject.fill").foregroundStyle(.red)
                     Text("Volume Ejected — Read-Only Snapshot (Delete, Rescan & QuickLook disabled)")
@@ -178,68 +73,67 @@ public struct AnalysisSplitView: View {
                 .background(Color.red.opacity(0.14))
             }
 
-            // Conditional Permission Denied Banner
-            if session.progress.permissionDeniedCount > 0 {
-                PermissionBannerView(
-                    deniedCount: Int(session.progress.permissionDeniedCount),
-                    engine: session.engine,
-                    onGrantFDA: { permissionManager.openFullDiskAccessSettings() },
-                    onRescanAdmin: onRescanAsAdmin
-                )
-            }
-
-            // Main Split / Ring / List Content
-            let layout = currentLayout
             Group {
                 switch prefs.analysisViewMode {
                 case .split:
                     HSplitView {
-                        sunburstPane(layout: layout)
-                            .frame(minWidth: 280)
-                        browserPane(layout: layout)
-                            .frame(minWidth: 280)
+                        leftPane.frame(minWidth: 280)
+                        rightPane.frame(minWidth: 280)
                     }
-                case .ring:
-                    sunburstPane(layout: layout)
-                case .list:
-                    browserPane(layout: layout)
+                case .left:
+                    leftPane
+                case .right:
+                    rightPane
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Deletion Collector Drawer
-            if !deletionManager.stagedItems.isEmpty {
-                CollectorDrawerView(
-                    deletionManager: deletionManager,
-                    formatBytes: prefs.formatBytes,
-                    onExecuteTrash: { executeDeletion(moveToTrash: true) },
-                    onExecutePermanent: { executeDeletion(moveToTrash: false) }
-                )
+            if tab.isRescanning {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Rescanning \(tab.rescanPath)… \(tab.rescanFiles.formatted()) files · \(prefs.formatBytes(tab.rescanBytes))")
+                        .font(.caption.monospacedDigit())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 22)
+                .background(.bar)
             }
+
+            TrashQueueDrawerView(
+                deletionManager: deletionManager,
+                formatBytes: prefs.formatBytes,
+                onExecuteTrash: { tab.executeDeletion(moveToTrash: true, formatBytes: prefs.formatBytes) },
+                onExecutePermanent: { tab.executeDeletion(moveToTrash: false, formatBytes: prefs.formatBytes) },
+                onDropNode: { tab.markForTrash(nodeId: $0) }
+            )
         }
         .onAppear {
-            showHidden = prefs.showHiddenByDefault
-            if session.engine.getChildCount(parentId: 0, includeHidden: true) == 1 {
-                let firstRoot = session.engine.getChildren(parentId: 0, offset: 0, limit: 1, includeHidden: true).first
-                if let rid = firstRoot?.id { currentRootId = rid }
-            } else {
-                currentRootId = 0
+            tab.showHidden = prefs.showHiddenByDefault
+            tab.isVolumeReadOnlyProvider = {
+                volumeMonitor.volumes.first(where: { $0.mountPath == session.scannedMountPath })?.isReadOnly ?? false
             }
+            tab.resolveRootIfNeeded()
             DockTileHelper.update(progress: nil, isAdmin: session.isAdminScan)
         }
         .onReceive(volumeMonitor.volumeDidDisappear) { mountPath in
             if let scanned = session.scannedMountPath, mountPath == scanned {
-                isVolumeEjected = true
+                tab.isVolumeEjected = true
             }
+        }
+        .onChange(of: session.progress.state) { state in
+            if state == .done { tab.resolveRootIfNeeded() }
         }
         .sheet(isPresented: $showSearch) {
             SearchOverlayView(
                 engine: session.engine,
                 formatBytes: prefs.formatBytes,
                 onSelectResult: { parentId, nodeId in
-                    navigate(to: parentId)
-                    selectedNodeId = nodeId
-                    hoveredNodeId = nodeId
+                    tab.navigate(to: parentId)
+                    tab.selectedNodeId = nodeId
+                    tab.hoveredNodeId = nodeId
                 },
                 onDismiss: { showSearch = false }
             )
@@ -266,22 +160,249 @@ public struct AnalysisSplitView: View {
                 fullPath: session.engine.getFullPath(nodeId: item.id),
                 summary: session.engine.getNodeSummary(nodeId: item.id),
                 formatBytes: prefs.formatBytes,
-                onAddToCollector: {
-                    addToCollector(item)
+                onMarkForTrash: {
+                    tab.markForTrash(item)
                     inspectorItem = nil
                 },
                 onDone: { inspectorItem = nil }
             )
         }
         .alert("Deletion Summary", isPresented: Binding(
-            get: { deleteAlertMessage != nil },
-            set: { if !$0 { deleteAlertMessage = nil } }
+            get: { tab.deleteAlertMessage != nil },
+            set: { if !$0 { tab.deleteAlertMessage = nil } }
         )) {
-            Button("OK") { deleteAlertMessage = nil }
+            Button("OK") { tab.deleteAlertMessage = nil }
         } message: {
-            Text(deleteAlertMessage ?? "")
+            Text(tab.deleteAlertMessage ?? "")
         }
         .background(keyboardShortcutsBridge)
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 8) {
+            Button(action: onHome) {
+                Image(systemName: "house")
+            }
+            .help("Home")
+
+            Button(action: tab.goBack) { Image(systemName: "chevron.left") }
+                .disabled(tab.backStack.isEmpty)
+                .keyboardShortcut("[", modifiers: .command)
+
+            Button(action: tab.goForward) { Image(systemName: "chevron.right") }
+                .disabled(tab.forwardStack.isEmpty)
+                .keyboardShortcut("]", modifiers: .command)
+
+            if session.isAdminScan {
+                Label("Administrator", systemImage: "lock.shield.fill")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.orange.opacity(0.2)))
+                    .foregroundStyle(.orange)
+            }
+
+            Spacer(minLength: 8)
+
+            Picker("", selection: $prefs.visualizationKindRaw) {
+                ForEach(VisualizationKind.allCases) { kind in
+                    Label(kind.rawValue, systemImage: kind.symbol).tag(kind.rawValue)
+                }
+            }
+            .pickerStyle(.menu)
+            .frame(width: 148)
+            .opacity(prefs.analysisViewMode == .right ? 0.4 : 1)
+            .disabled(prefs.analysisViewMode == .right)
+
+            Picker("", selection: $prefs.analysisViewModeRaw) {
+                ForEach(AnalysisViewMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode.rawValue)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 168)
+
+            Picker("", selection: $prefs.browserDisplayModeRaw) {
+                ForEach(BrowserDisplayMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode.rawValue)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 145)
+            .opacity(prefs.analysisViewMode == .left ? 0.4 : 1)
+            .disabled(prefs.analysisViewMode == .left)
+
+            Spacer(minLength: 8)
+
+            ProtectedFoldersBadgeButton(
+                deniedCount: Int(session.progress.permissionDeniedCount),
+                skippedFolders: tab.skippedProtectedFolders,
+                engine: session.engine,
+                onGrantFDA: { permissionManager.openFullDiskAccessSettings() },
+                onScanAsAdmin: onRescanAsAdmin
+            )
+
+            Button {
+                tab.showHidden.toggle()
+                prefs.showHiddenByDefault = tab.showHidden
+                tab.versionToken += 1
+            } label: {
+                Image(systemName: tab.showHidden ? "eye.fill" : "eye.slash")
+            }
+            .help("Toggle Hidden Files (Cmd+Shift+.)")
+            .keyboardShortcut(".", modifiers: [.command, .shift])
+
+            Button { showSearch = true } label: {
+                Image(systemName: "magnifyingglass")
+            }
+            .help("Search (Cmd+F)")
+            .keyboardShortcut("f", modifiers: .command)
+            .disabled(isScanning)
+
+            Button { tab.rescan(nodeId: tab.currentRootId) } label: {
+                if tab.isRescanning {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                }
+            }
+            .help("Rescan Current Folder (Cmd+R)")
+            .keyboardShortcut("r", modifiers: .command)
+            .disabled(tab.isVolumeEjected || isScanning || tab.isRescanning)
+
+            Menu {
+                Button("Export CSV…") { exportFile(asJSON: false) }
+                Button("Export JSON…") { exportFile(asJSON: true) }
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .frame(width: 28, height: 24)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Export Scan Summary")
+            .disabled(isScanning)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+    }
+
+    private var leftPane: some View {
+        VStack(spacing: 0) {
+            VisualizationContainerView(
+                kind: prefs.visualizationKind,
+                engine: vizEngine,
+                rootId: displayRootId,
+                includeHidden: tab.showHidden,
+                dataToken: dataToken,
+                palette: prefs.sunburstPalette,
+                formatBytes: prefs.formatBytes,
+                canGoUp: displayRootId != displayScanRootId,
+                hoveredNodeId: $tab.hoveredNodeId,
+                selectedNodeId: $tab.selectedNodeId,
+                callbacks: VizCallbacks(
+                    onDrillDown: { tab.navigate(to: $0) },
+                    onGoUp: { tab.goUp() },
+                    onClickAggregate: { tab.scrollToRowIndex = $0 },
+                    onClickHiddenSpace: { showHiddenSpace = true }
+                ),
+                actions: VizActions(
+                    onMarkForTrash: { tab.markForTrash(nodeId: $0) },
+                    onInspect: { id in
+                        guard let sum = session.engine.getNodeSummary(nodeId: id) else { return }
+                        inspectorItem = ScanNodeItem(id: id, sizeBytes: sum.allocatedBytes, parentId: sum.parentId, flags: sum.flags, name: session.engine.getNodeName(nodeId: id))
+                    },
+                    onRescan: { tab.rescan(nodeId: $0) },
+                    onQuickLook: toggleQuickLook
+                ),
+                interactive: !isScanning
+            )
+            VisualizationSummaryBar(
+                engine: isScanning ? session.engine : vizEngine,
+                currentRootId: displayRootId,
+                scanRootId: displayScanRootId,
+                selectedNodeId: tab.selectedNodeId,
+                dataToken: dataToken,
+                isScanning: isScanning,
+                filesScanned: session.progress.filesScanned,
+                bytesScanned: session.progress.bytesScanned,
+                formatBytes: prefs.formatBytes,
+                onGoUp: { tab.goUp() }
+            )
+        }
+    }
+
+    private var rightPane: some View {
+        VStack(spacing: 0) {
+            RightPaneHeaderBar(
+                engine: vizEngine,
+                currentRootId: displayRootId,
+                scanRootId: displayScanRootId,
+                dataToken: dataToken,
+                onNavigate: { tab.navigate(to: $0) },
+                onGoUp: { tab.goUp() }
+            )
+            browserPane
+        }
+    }
+
+    @ViewBuilder
+    private var browserPane: some View {
+        switch prefs.browserDisplayMode {
+        case .tree:
+            FileTreeOutlineView(
+                engine: vizEngine,
+                rootNodeId: displayRootId,
+                showHidden: tab.showHidden,
+                versionToken: dataToken,
+                sizeUnitMode: prefs.sizeUnitMode,
+                truncationMode: prefs.filenameTruncationMode,
+                hoveredNodeId: $tab.hoveredNodeId,
+                selectedNodeId: $tab.selectedNodeId,
+                onDrillDown: { tab.navigate(to: $0) },
+                onClickHiddenSpace: { showHiddenSpace = true },
+                onMarkForTrash: { tab.markForTrash($0) },
+                onInspect: { inspectorItem = $0 },
+                onRescan: { tab.rescan(nodeId: $0) },
+                onQuickLook: toggleQuickLook
+            )
+        case .list:
+            FileListTableView(
+                engine: vizEngine,
+                rootNodeId: displayRootId,
+                parentTotalBytes: vizEngine.getNodeSummary(nodeId: displayRootId)?.allocatedBytes ?? 0,
+                showHidden: tab.showHidden,
+                versionToken: dataToken,
+                sizeUnitMode: prefs.sizeUnitMode,
+                truncationMode: prefs.filenameTruncationMode,
+                hoveredNodeId: $tab.hoveredNodeId,
+                selectedNodeId: $tab.selectedNodeId,
+                scrollToRowIndex: tab.scrollToRowIndex,
+                onDrillDown: { tab.navigate(to: $0) },
+                onGoUp: { tab.goUp() },
+                onClickHiddenSpace: { showHiddenSpace = true },
+                onMarkForTrash: { tab.markForTrash($0) },
+                onInspect: { inspectorItem = $0 },
+                onRescan: { tab.rescan(nodeId: $0) },
+                onQuickLook: toggleQuickLook
+            )
+        case .icon:
+            FileIconGridView(
+                engine: vizEngine,
+                rootNodeId: displayRootId,
+                showHidden: tab.showHidden,
+                versionToken: dataToken,
+                sizeUnitMode: prefs.sizeUnitMode,
+                truncationMode: prefs.filenameTruncationMode,
+                hoveredNodeId: $tab.hoveredNodeId,
+                selectedNodeId: $tab.selectedNodeId,
+                onDrillDown: { tab.navigate(to: $0) },
+                onClickHiddenSpace: { showHiddenSpace = true },
+                onMarkForTrash: { tab.markForTrash($0) },
+                onInspect: { inspectorItem = $0 },
+                onRescan: { tab.rescan(nodeId: $0) },
+                onQuickLook: toggleQuickLook
+            )
+        }
     }
 
     private var keyboardShortcutsBridge: some View {
@@ -289,166 +410,21 @@ public struct AnalysisSplitView: View {
             Button("") { toggleQuickLook() }
                 .keyboardShortcut(.space, modifiers: [])
             Button("") {
-                if let id = selectedNodeId, let sum = session.engine.getNodeSummary(nodeId: id) {
+                if let id = tab.selectedNodeId, let sum = session.engine.getNodeSummary(nodeId: id) {
                     inspectorItem = ScanNodeItem(id: id, sizeBytes: sum.allocatedBytes, parentId: sum.parentId, flags: sum.flags, name: session.engine.getNodeName(nodeId: id))
                 }
             }
             .keyboardShortcut("i", modifiers: .command)
-            Button("") {
-                if let id = selectedNodeId, let sum = session.engine.getNodeSummary(nodeId: id) {
-                    addToCollector(ScanNodeItem(id: id, sizeBytes: sum.allocatedBytes, parentId: sum.parentId, flags: sum.flags, name: session.engine.getNodeName(nodeId: id)))
-                }
-            }
-            .keyboardShortcut(.delete, modifiers: .command)
+            Button("") { tab.goUp() }
+                .keyboardShortcut(.upArrow, modifiers: .command)
+            Button("") { tab.goUp() }
+                .keyboardShortcut(.delete, modifiers: [])
         }
         .hidden()
     }
 
-    private func sunburstPane(layout: SunburstLayout) -> some View {
-        SunburstCanvasView(
-            layout: layout,
-            palette: prefs.sunburstPalette,
-            formatBytes: prefs.formatBytes,
-            hoveredNodeId: $hoveredNodeId,
-            selectedNodeId: $selectedNodeId,
-            canGoUp: currentRootId != 0 && (session.engine.getNodeSummary(nodeId: currentRootId)?.parentId ?? .max) != .max,
-            onDrillDown: { navigate(to: $0) },
-            onGoUp: { goUp() },
-            onClickAggregate: { row in scrollToRowIndex = row },
-            onClickHiddenSpace: { showHiddenSpace = true }
-        )
-    }
-
-    @ViewBuilder
-    private func browserPane(layout: SunburstLayout) -> some View {
-        switch prefs.browserDisplayMode {
-        case .tree:
-            FileTreeOutlineView(
-                engine: session.engine,
-                rootNodeId: currentRootId,
-                showHidden: showHidden,
-                versionToken: versionToken,
-                sizeUnitMode: prefs.sizeUnitMode,
-                hoveredNodeId: $hoveredNodeId,
-                selectedNodeId: $selectedNodeId,
-                onDrillDown: { navigate(to: $0) },
-                onClickHiddenSpace: { showHiddenSpace = true },
-                onAddToCollector: { addToCollector($0) },
-                onInspect: { inspectorItem = $0 },
-                onRescan: { rescan(nodeId: $0) },
-                onQuickLook: { toggleQuickLook() }
-            )
-        case .list:
-            listPane(layout: layout)
-        case .icon:
-            FileIconGridView(
-                engine: session.engine,
-                rootNodeId: currentRootId,
-                showHidden: showHidden,
-                versionToken: versionToken,
-                sizeUnitMode: prefs.sizeUnitMode,
-                hoveredNodeId: $hoveredNodeId,
-                selectedNodeId: $selectedNodeId,
-                onDrillDown: { navigate(to: $0) },
-                onClickHiddenSpace: { showHiddenSpace = true },
-                onAddToCollector: { addToCollector($0) },
-                onInspect: { inspectorItem = $0 },
-                onRescan: { rescan(nodeId: $0) },
-                onQuickLook: { toggleQuickLook() }
-            )
-        }
-    }
-
-    private func listPane(layout: SunburstLayout) -> some View {
-        FileListTableView(
-            engine: session.engine,
-            rootNodeId: currentRootId,
-            parentTotalBytes: layout.rootSizeBytes,
-            showHidden: showHidden,
-            versionToken: versionToken,
-            sizeUnitMode: prefs.sizeUnitMode,
-            hoveredNodeId: $hoveredNodeId,
-            selectedNodeId: $selectedNodeId,
-            scrollToRowIndex: scrollToRowIndex,
-            onDrillDown: { navigate(to: $0) },
-            onGoUp: { goUp() },
-            onClickHiddenSpace: { showHiddenSpace = true },
-            onAddToCollector: { addToCollector($0) },
-            onInspect: { inspectorItem = $0 },
-            onRescan: { rescan(nodeId: $0) },
-            onQuickLook: { toggleQuickLook() }
-        )
-    }
-
-    private func navigate(to nodeId: UInt32) {
-        guard nodeId != currentRootId else { return }
-        backStack.append(currentRootId)
-        forwardStack.removeAll()
-        currentRootId = nodeId
-        scrollToRowIndex = nil
-        versionToken += 1
-    }
-
-    private func goBack() {
-        guard let prev = backStack.popLast() else { return }
-        forwardStack.append(currentRootId)
-        currentRootId = prev
-        versionToken += 1
-    }
-
-    private func goForward() {
-        guard let next = forwardStack.popLast() else { return }
-        backStack.append(currentRootId)
-        currentRootId = next
-        versionToken += 1
-    }
-
-    private func goUp() {
-        if let parent = session.engine.getNodeSummary(nodeId: currentRootId)?.parentId, parent != .max {
-            navigate(to: parent)
-        }
-    }
-
-    private func rescan(nodeId: UInt32) {
-        guard !isVolumeEjected else { return }
-        let eng = session.engine
-        Task.detached(priority: .userInitiated) {
-            _ = eng.rescanNode(nodeId: nodeId)
-            await MainActor.run {
-                versionToken += 1
-            }
-        }
-    }
-
-    private func addToCollector(_ item: ScanNodeItem) {
-        let path = session.engine.getFullPath(nodeId: item.id)
-        let isRO = volumeMonitor.volumes.first(where: { $0.mountPath == session.scannedMountPath })?.isReadOnly ?? false
-        let verdict = deletionManager.stage(
-            nodeId: item.id,
-            name: item.name,
-            fullPath: path,
-            sizeBytes: item.sizeBytes,
-            flags: item.flags,
-            isVolumeReadOnly: isRO,
-            isVolumeEjected: isVolumeEjected
-        )
-        if case .hardBlocked(let reason) = verdict {
-            deleteAlertMessage = "Cannot add \"\(item.name)\" to collector: \(reason)"
-        }
-    }
-
-    private func executeDeletion(moveToTrash: Bool) {
-        deletionManager.execute(moveToTrash: moveToTrash, engine: session.engine) { report in
-            versionToken += 1
-            if !report.failed.isEmpty {
-                let first = report.failed[0]
-                deleteAlertMessage = "Deleted \(report.deletedNodeIds.count) item(s) (\(prefs.formatBytes(report.reclaimedBytes))). Failed to delete \(report.failed.count) item(s), e.g. \(first.path): \(first.error)"
-            }
-        }
-    }
-
     private func toggleQuickLook() {
-        guard !isVolumeEjected, let id = selectedNodeId else { return }
+        guard !tab.isVolumeEjected, !isScanning, let id = tab.selectedNodeId else { return }
         guard let sum = session.engine.getNodeSummary(nodeId: id), (sum.flags & UInt16(DD_FLAG_VIRTUAL)) == 0 else { return }
         let path = session.engine.getFullPath(nodeId: id)
         guard !path.isEmpty else { return }
@@ -462,12 +438,12 @@ public struct AnalysisSplitView: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             if asJSON {
-                try ExportService.exportJSON(engine: session.engine, rootId: currentRootId, includeHidden: showHidden, to: url)
+                try ExportService.exportJSON(engine: session.engine, rootId: tab.currentRootId, includeHidden: tab.showHidden, to: url)
             } else {
-                try ExportService.exportCSV(engine: session.engine, rootId: currentRootId, includeHidden: showHidden, to: url)
+                try ExportService.exportCSV(engine: session.engine, rootId: tab.currentRootId, includeHidden: tab.showHidden, to: url)
             }
         } catch {
-            deleteAlertMessage = "Export failed: \(error.localizedDescription)"
+            tab.deleteAlertMessage = "Export failed: \(error.localizedDescription)"
         }
     }
 }

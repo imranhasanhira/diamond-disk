@@ -83,6 +83,10 @@ check: rust-debug
     cargo clippy --manifest-path "{{rust_manifest}}" --all-targets -- -D warnings
     cargo test --manifest-path "{{rust_manifest}}"
     swift test --package-path "{{swift_pkg}}"
+    @if [ "$(uname -s)" = "Linux" ]; then \
+        cargo clippy --manifest-path "{{root}}/linux-app/Cargo.toml" -- -D warnings; \
+        cargo test --manifest-path "{{root}}/linux-app/Cargo.toml"; \
+    fi
     @echo "=== Binary Sizes ==="
     @ls -lh "{{rust_current}}/libscanner_core.a"
     @if [ -f "{{root}}/build/DiamondDisk.app/Contents/MacOS/DiamondDisk" ]; then \

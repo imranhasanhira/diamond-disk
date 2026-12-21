@@ -65,8 +65,8 @@ public struct HiddenSpaceSheet: View {
                 Text("RESTRICTED FOLDERS").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
                 Text("\(deniedCount) paths").font(.caption)
-                Button("Grant FDA", action: onGrantFDA).controlSize(.small)
-                Button("Admin", action: onScanAdmin).controlSize(.small)
+                Button("Grant Full Disk Access", action: onGrantFDA).controlSize(.small)
+                Button("Scan as Administrator", action: onScanAdmin).controlSize(.small)
             }
 
             Divider()

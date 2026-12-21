@@ -26,7 +26,7 @@ public struct SettingsView: View {
                 .tabItem { Label("Appearance", systemImage: "paintpalette") }
         }
         .padding(18)
-        .frame(width: 520, height: 340)
+        .frame(width: 520, height: 400)
     }
 
     private var generalTab: some View {
@@ -39,6 +39,12 @@ public struct SettingsView: View {
             .pickerStyle(.radioGroup)
 
             Toggle("Show Hidden Files by default", isOn: $prefs.showHiddenByDefault)
+
+            Picker("Filename Truncation:", selection: $prefs.filenameTruncationModeRaw) {
+                ForEach(FilenameTruncationMode.allCases) { mode in
+                    Text(mode.label).tag(mode.rawValue)
+                }
+            }
 
             Picker("Default Delete:", selection: $prefs.defaultDeleteRaw) {
                 ForEach(DefaultDeleteAction.allCases) { action in
@@ -107,7 +113,9 @@ public struct SettingsView: View {
                 }
             }
 
-            LabeledContent("Admin Helper:") {
+            Toggle("Don't ask again for limited scans", isOn: $prefs.suppressLimitedAccessPrompt)
+
+            LabeledContent("Privileged Helper:") {
                 HStack {
                     Text(adminClient.isInstalled ? "Installed" : "Not Installed")
                     if adminClient.isInstalled {

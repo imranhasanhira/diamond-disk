@@ -1,0 +1,10 @@
+changelog:
+  categories:
+    - title: Features
+      labels: [enhancement, feature]
+    - title: Performance & Memory
+      labels: [performance, memory]
+    - title: Bug Fixes
+      labels: [bug, fix]
+    - title: Maintenance
+      labels: [chore, maintenance, documentation]

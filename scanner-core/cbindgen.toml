@@ -2,9 +2,25 @@ language = "C"
 pragma_once = true
 include_guard = "SCANNER_CORE_H"
 cpp_compat = false
+usize_is_size_t = true
+documentation = true
+style = "both"
+after_includes = """
+#define DD_FLAG_DIR         FLAG_DIR
+#define DD_FLAG_HIDDEN      FLAG_HIDDEN
+#define DD_FLAG_SYMLINK     FLAG_SYMLINK
+#define DD_FLAG_PERM_DENIED FLAG_PERM_DENIED
+#define DD_FLAG_PURGEABLE   FLAG_PURGEABLE
+#define DD_FLAG_SIP         FLAG_SIP
+#define DD_FLAG_DELETED     FLAG_DELETED
+#define DD_FLAG_VIRTUAL     FLAG_VIRTUAL
+#define DD_FLAG_PACKAGE     FLAG_PACKAGE
+
+size_t scanner_malloc_zone_pressure_relief(void);
+"""
 
 [export]
-include = ["ScanConfig", "FileNode", "ScanProgress", "NodeSummary", "ScanHandle"]
+include = ["ScanConfig", "FileNode", "ScanProgress", "RescanProgress", "NodeSummary", "ScanHandle", "LivePreviewNode", "VolumeInfoC", "InspectorMeta"]
 
 [parse]
 parse_deps = false
