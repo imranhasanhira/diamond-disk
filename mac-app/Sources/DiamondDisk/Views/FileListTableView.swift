@@ -210,6 +210,7 @@ public struct FileListTableView: NSViewRepresentable {
                         tf.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -4),
                         tf.centerYAnchor.constraint(equalTo: v.centerYAnchor),
                     ])
+                    FileBrowserChrome.installHiddenBadge(on: v)
                     return v
                 }()
                 cell.imageView?.image = cachedIcon(for: item)
@@ -217,9 +218,9 @@ public struct FileListTableView: NSViewRepresentable {
                 if item.isPermDenied { suffix += " [DENIED]" }
                 else if item.isVirtual { suffix += " [VRT]" }
                 else if item.isPackage { suffix += " [PKG]" }
-                else if item.isHidden { suffix += " [HDN]" }
                 else if item.isSymlink { suffix += " [LNK]" }
                 cell.textField?.stringValue = item.name + suffix
+                FileBrowserChrome.setHiddenBadge(cell, hidden: item.isHidden)
                 cell.textField?.textColor = item.isPermDenied ? .systemOrange : (item.isHidden ? .secondaryLabelColor : .labelColor)
                 FileBrowserChrome.applyTruncation(cell, mode: parent.truncationMode)
                 cell.toolTip = item.name

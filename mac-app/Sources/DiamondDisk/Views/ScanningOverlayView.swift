@@ -43,7 +43,7 @@ public struct ScanningOverlayView: View {
                 }
             }
             .padding(28)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .background(Color(nsColor: .windowBackgroundColor).opacity(0.95), in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.12)))
         }
         .onChange(of: session.progress.bytesScanned) { _ in
@@ -101,14 +101,9 @@ public struct ScanningOverlayView: View {
                         .frame(width: 90, alignment: .center)
                 }
             } else {
-                VStack(spacing: 10) {
-                    ProgressView()
-                        .controlSize(.large)
-                    DiamondDiskBrandMark(size: 32)
-                    Text(session.progress.state == .merging ? "Finalizing..." : "Scanning \(session.targetDisplayName)...")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
+                IndeterminateScanRing(
+                    label: session.progress.state == .merging ? "Finalizing..." : "Scanning \(session.targetDisplayName)..."
+                )
             }
         }
         .frame(width: 172, height: 172)
@@ -141,5 +136,36 @@ public struct ScanningOverlayView: View {
         if fps >= 1_000_000 { return String(format: "%.2fM / sec", fps / 1_000_000) }
         if fps >= 1_000 { return String(format: "%.1fK / sec", fps / 1_000) }
         return String(format: "%.0f / sec", fps)
+    }
+}
+
+private struct IndeterminateScanRing: View {
+    let label: String
+    @State private var spinning = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.secondary.opacity(0.2), lineWidth: 10)
+            Circle()
+                .trim(from: 0, to: 0.28)
+                .stroke(
+                    AngularGradient(colors: [.cyan, .blue, .purple, .cyan], center: .center),
+                    style: StrokeStyle(lineWidth: 10, lineCap: .round)
+                )
+                .rotationEffect(.degrees(spinning ? 360 : 0))
+                .animation(.linear(duration: 1.05).repeatForever(autoreverses: false), value: spinning)
+            VStack(spacing: 6) {
+                DiamondDiskBrandMark(size: 32)
+                Text(label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .truncationMode(.middle)
+                    .frame(width: 118)
+            }
+        }
+        .onAppear { spinning = true }
     }
 }

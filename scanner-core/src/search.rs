@@ -229,8 +229,8 @@ mod tests {
         let elapsed = t0.elapsed();
         assert_eq!(hits.len(), 1);
         assert_eq!(tree.node_name(hits[0]), b"node_499999.dat");
-        // Debug CI/Docker unoptimized scans sit above 50 ms; release stays at the 10 ms budget.
-        let budget_ms = if cfg!(debug_assertions) { 200 } else { 10 };
+        // Debug CI/Docker/QEMU unoptimized scans can take several hundred ms; release stays at the 10 ms budget.
+        let budget_ms = if cfg!(debug_assertions) { 1000 } else { 10 };
         assert!(
             elapsed.as_millis() < budget_ms,
             "search over 500k nodes took {} ms (budget {budget_ms} ms)",

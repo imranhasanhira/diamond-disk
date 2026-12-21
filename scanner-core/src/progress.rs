@@ -144,7 +144,11 @@ mod tests {
 
     #[test]
     fn root_volume_reports_nonzero_used_bytes() {
-        let bytes = volume_used_bytes_if_mount_point(b"/");
+        #[cfg(not(windows))]
+        let root: &[u8] = b"/";
+        #[cfg(windows)]
+        let root: &[u8] = b"C:\\";
+        let bytes = volume_used_bytes_if_mount_point(root);
         assert!(bytes > 0);
     }
 }

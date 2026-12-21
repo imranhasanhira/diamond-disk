@@ -11,6 +11,7 @@ public sealed class ScanNode
     public ushort Flags { get; init; }
     public bool IsDir => (Flags & ScannerNative.FlagDir) != 0;
     public bool IsVirtual => (Flags & ScannerNative.FlagVirtual) != 0;
+    public bool IsHidden => (Flags & ScannerNative.FlagHidden) != 0;
 }
 
 public sealed class RustScannerEngine : IDisposable

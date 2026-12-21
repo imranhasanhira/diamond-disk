@@ -3,8 +3,8 @@
   <h1>DiamondDisk</h1>
   <p>Fast, low-memory, 100% offline disk analyzer for macOS, Windows, and Linux.</p>
   <p>
-    <a href="https://github.com/diamonddisk/diskdiamond/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/diamonddisk/diskdiamond?style=flat-square"></a>
-    <a href="https://github.com/diamonddisk/diskdiamond/actions"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/diamonddisk/diskdiamond/ci.yml?style=flat-square&label=CI"></a>
+    <a href="https://github.com/imranhasanhira/diamond-disk/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/imranhasanhira/diamond-disk?style=flat-square"></a>
+    <a href="https://github.com/imranhasanhira/diamond-disk/actions"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/imranhasanhira/diamond-disk/ci.yml?style=flat-square&label=CI"></a>
     <img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
     <img alt="Platforms" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square">
     <img alt="100% Offline" src="https://img.shields.io/badge/network-offline-success?style=flat-square">
@@ -15,14 +15,14 @@
     <a href="#download">Download</a> ·
     <a href="#build-from-source">Build</a>
   </p>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/hero-dark.png">
-    <img src="docs/media/hero-light.png" alt="DiamondDisk analysis view">
-  </picture>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/home-dark.png">
-    <img src="docs/media/home-light.png" alt="DiamondDisk two-panel Home screen">
-  </picture>
+  <table>
+    <tr>
+      <td align="center"><a href="docs/media/home.png"><img src="docs/media/home.png" alt="Home screen with a 1 TB SSD and a 512 GB flash disk" width="100%"></a></td>
+      <td align="center"><a href="docs/media/scan.png"><img src="docs/media/scan.png" alt="Scan in progress on a 742.6 GB sample disk" width="100%"></a></td>
+      <td align="center"><a href="docs/media/sunburst.png"><img src="docs/media/sunburst.png" alt="Sunburst map of a 742.6 GB sample disk" width="100%"></a></td>
+      <td align="center"><a href="docs/media/treemap.png"><img src="docs/media/treemap.png" alt="Treemap of studio folders on a 742.6 GB sample disk" width="100%"></a></td>
+    </tr>
+  </table>
 </div>
 
 <p align="center">
@@ -84,12 +84,12 @@ Existing analyzers already do this job well. The table records platform and feat
 
 | Platform | File |
 | :--- | :--- |
-| macOS Universal | [DiamondDisk-macOS-universal.dmg](https://github.com/diamonddisk/diskdiamond/releases/latest/download/DiamondDisk-macOS-universal.dmg) |
-| Windows standard (~4–8 MB) | [DiamondDisk-win-x64-framework-dependent.zip](https://github.com/diamonddisk/diskdiamond/releases/latest/download/DiamondDisk-win-x64-framework-dependent.zip) |
-| Windows standalone (~60–85 MB) | [DiamondDisk-win-x64-self-contained.zip](https://github.com/diamonddisk/diskdiamond/releases/latest/download/DiamondDisk-win-x64-self-contained.zip) |
-| Linux AppImage | [DiamondDisk-linux-x86_64.AppImage](https://github.com/diamonddisk/diskdiamond/releases/latest/download/DiamondDisk-linux-x86_64.AppImage) |
-| Linux deb | [DiamondDisk-linux-x86_64.deb](https://github.com/diamonddisk/diskdiamond/releases/latest/download/DiamondDisk-linux-x86_64.deb) |
-| Linux rpm | [DiamondDisk-linux-x86_64.rpm](https://github.com/diamonddisk/diskdiamond/releases/latest/download/DiamondDisk-linux-x86_64.rpm) |
+| macOS Universal | [DiamondDisk-macOS-universal.dmg](https://github.com/imranhasanhira/diamond-disk/releases/latest/download/DiamondDisk-macOS-universal.dmg) |
+| Windows standard (~4–8 MB) | [DiamondDisk-win-x64-framework-dependent.zip](https://github.com/imranhasanhira/diamond-disk/releases/latest/download/DiamondDisk-win-x64-framework-dependent.zip) |
+| Windows standalone (~60–85 MB) | [DiamondDisk-win-x64-self-contained.zip](https://github.com/imranhasanhira/diamond-disk/releases/latest/download/DiamondDisk-win-x64-self-contained.zip) |
+| Linux AppImage | [DiamondDisk-linux-x86_64.AppImage](https://github.com/imranhasanhira/diamond-disk/releases/latest/download/DiamondDisk-linux-x86_64.AppImage) |
+| Linux deb | [DiamondDisk-linux-x86_64.deb](https://github.com/imranhasanhira/diamond-disk/releases/latest/download/DiamondDisk-linux-x86_64.deb) |
+| Linux rpm | [DiamondDisk-linux-x86_64.rpm](https://github.com/imranhasanhira/diamond-disk/releases/latest/download/DiamondDisk-linux-x86_64.rpm) |
 
 <details>
 <summary>Installation &amp; First-Launch Notes (Gatekeeper / SmartScreen / AppImage)</summary>
@@ -124,7 +124,7 @@ dotnet test windows-app/DiamondDisk.Tests/DiamondDisk.Tests.csproj
 ```bash
 sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev
 cargo build --release --manifest-path linux-app/Cargo.toml
-bash scripts/package-linux.sh 0.1.0
+bash scripts/package-linux.sh 0.1.7
 ```
 
 </details>

@@ -1,7 +1,7 @@
 import Foundation
 import DiamondDiskShared
 
-public struct TrashQueueItem: Identifiable, Hashable {
+public struct TrashQueueItem: Identifiable, Hashable, Sendable {
     public let id: UInt32 // nodeId
     public let name: String
     public let fullPath: String
@@ -18,7 +18,7 @@ public struct TrashQueueItem: Identifiable, Hashable {
     }
 }
 
-public struct DeletionExecutionReport {
+public struct DeletionExecutionReport: Sendable {
     public var deletedNodeIds: [UInt32] = []
     public var failed: [(path: String, error: String)] = []
     public var reclaimedBytes: UInt64 = 0
@@ -93,32 +93,37 @@ public final class DeletionManager: ObservableObject {
         let itemsToDelete = markedForTrashItems
         isDeleting = true
 
-        DispatchQueue.global(qos: .userInitiated).async {
-            var report = DeletionExecutionReport()
-            let fm = FileManager.default
-            for item in itemsToDelete {
-                let url = URL(fileURLWithPath: item.fullPath)
-                do {
-                    if moveToTrash {
-                        try fm.trashItem(at: url, resultingItemURL: nil)
-                    } else {
-                        try fm.removeItem(at: url)
-                    }
-                    report.deletedNodeIds.append(item.id)
-                    report.reclaimedBytes += item.sizeBytes
-                } catch {
-                    report.failed.append((item.fullPath, error.localizedDescription))
-                }
+        // Engine stays on the main actor; it is not Sendable.
+        Task {
+            let report = await Task.detached(priority: .userInitiated) {
+                Self.performDeletion(items: itemsToDelete, moveToTrash: moveToTrash)
+            }.value
+            for id in report.deletedNodeIds {
+                engine.markDeleted(nodeId: id)
+                markedForTrashItems.removeAll { $0.id == id }
             }
+            isDeleting = false
+            completion(report)
+        }
+    }
 
-            DispatchQueue.main.async {
-                for id in report.deletedNodeIds {
-                    engine.markDeleted(nodeId: id)
-                    self.markedForTrashItems.removeAll { $0.id == id }
+    nonisolated private static func performDeletion(items: [TrashQueueItem], moveToTrash: Bool) -> DeletionExecutionReport {
+        var report = DeletionExecutionReport()
+        let fm = FileManager.default
+        for item in items {
+            let url = URL(fileURLWithPath: item.fullPath)
+            do {
+                if moveToTrash {
+                    try fm.trashItem(at: url, resultingItemURL: nil)
+                } else {
+                    try fm.removeItem(at: url)
                 }
-                self.isDeleting = false
-                completion(report)
+                report.deletedNodeIds.append(item.id)
+                report.reclaimedBytes += item.sizeBytes
+            } catch {
+                report.failed.append((item.fullPath, error.localizedDescription))
             }
         }
+        return report
     }
 }

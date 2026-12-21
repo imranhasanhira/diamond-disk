@@ -12,6 +12,9 @@ scanner-core/target/
 scanner-core/target-linux/
 linux-app/target/
 
+# Local secrets
+.env
+
 # OS / editor
 .DS_Store
 *.swp

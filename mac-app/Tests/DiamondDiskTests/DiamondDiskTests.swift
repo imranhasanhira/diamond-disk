@@ -41,6 +41,40 @@ final class FFIIntegrationTests: XCTestCase {
             }
         }
     }
+
+    func testLiveWatchCapabilityAndLifecycleViaFFI() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dd_swift_live_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let eng = try XCTUnwrap(RustScannerEngine(targetPaths: [dir.path], excludePaths: [], threadCount: 2))
+        var prog = eng.pollProgress()
+        var tries = 0
+        while prog.state == .running || prog.state == .merging {
+            Thread.sleep(forTimeInterval: 0.005)
+            prog = eng.pollProgress()
+            tries += 1
+            XCTAssertLessThan(tries, 400)
+        }
+        XCTAssertEqual(prog.state, .done)
+        let cap = eng.liveCapability()
+        XCTAssertTrue(cap.supported, "Expected local temp dir to support Live watch, got: \(cap.reason ?? "nil")")
+        XCTAssertTrue(eng.startLiveWatch())
+        let before = eng.pollLiveStatus()
+        XCTAssertTrue(before.active)
+
+        try Data(repeating: 9, count: 8192).write(to: dir.appendingPathComponent("new.bin"))
+        let deadline = Date().addingTimeInterval(3)
+        var after = eng.pollLiveStatus()
+        while after.generation == before.generation && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.025)
+            after = eng.pollLiveStatus()
+        }
+        XCTAssertGreaterThan(after.generation, before.generation)
+        eng.stopLiveWatch()
+        XCTAssertFalse(eng.pollLiveStatus().active)
+        eng.close()
+    }
 }
 
 final class VolumeMonitorTests: XCTestCase {
@@ -383,31 +417,171 @@ final class HomeSelectionStateTests: XCTestCase {
         HomeSelectionState.VolumeBrief(id: "/Volumes/T7", name: "T7 Shield", usedBytes: 420_000_000_000),
     ]
 
-    func testEmptySelectionDisablesScanAndShowsPrompt() {
-        XCTAssertFalse(HomeSelectionState.scanEnabled(selectedIDs: [], focusedID: nil))
+    func testEmptyVolumesDisablesScanAndShowsPrompt() {
+        XCTAssertNil(HomeSelectionState.resolvedSelectionID(volumes: [], currentID: "/"))
+        XCTAssertFalse(HomeSelectionState.scanEnabled(selectedVolume: nil))
         XCTAssertEqual(HomeSelectionState.title(hasTarget: false), "Select a Drive or Folder")
-        let chosen = HomeSelectionState.chosenVolumes(volumes: volumes, selectedIDs: [], focusedID: nil)
-        XCTAssertTrue(chosen.isEmpty)
-        XCTAssertEqual(HomeSelectionState.targetLabel(chosen: chosen), "")
+        XCTAssertEqual(HomeSelectionState.targetLabel(chosen: nil), "")
     }
 
-    func testFocusedDriveEnablesScanWithoutCheckbox() {
-        XCTAssertTrue(HomeSelectionState.scanEnabled(selectedIDs: [], focusedID: "/"))
-        let chosen = HomeSelectionState.chosenVolumes(volumes: volumes, selectedIDs: [], focusedID: "/")
-        XCTAssertEqual(chosen.map(\.name), ["Macintosh HD"])
+    func testDefaultSelectionPicksTopRowAndFallbackWhenEjected() {
+        XCTAssertEqual(HomeSelectionState.resolvedSelectionID(volumes: volumes, currentID: nil), "/")
+        XCTAssertEqual(HomeSelectionState.resolvedSelectionID(volumes: volumes, currentID: "/Volumes/T7"), "/Volumes/T7")
+        XCTAssertEqual(HomeSelectionState.resolvedSelectionID(volumes: volumes, currentID: "/Volumes/Ejected"), "/")
+    }
+
+    func testSingleSelectedVolumeDrivesScanTarget() {
+        let chosen = HomeSelectionState.chosenVolume(volumes: volumes, selectedID: "/Volumes/T7")
+        XCTAssertNotNil(chosen)
+        XCTAssertTrue(HomeSelectionState.scanEnabled(selectedVolume: chosen))
         XCTAssertEqual(HomeSelectionState.title(hasTarget: true), "Ready to Scan")
-        XCTAssertEqual(HomeSelectionState.targetLabel(chosen: chosen), "Macintosh HD")
-        XCTAssertTrue(HomeSelectionState.usedSubtitle(chosen: chosen, formatBytes: { "\($0)" }).contains("976000000000"))
+        XCTAssertEqual(HomeSelectionState.targetLabel(chosen: chosen), "T7 Shield")
+        XCTAssertTrue(HomeSelectionState.usedSubtitle(chosen: chosen, formatBytes: { "\($0)" }).contains("420000000000"))
+    }
+}
+
+final class RecentScansTests: XCTestCase {
+    @MainActor
+    func testRecentScansDedupOrderCapAndPersistence() {
+        let suiteName = "com.diamonddisk.tests.recents.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = RecentScansStore(defaults: defaults)
+        for i in 0..<18 {
+            store.record(
+                displayName: "Folder \(i)",
+                paths: ["/tmp/folder_\(i)"],
+                mountPath: nil,
+                volumeUUID: nil,
+                lastUsedBytes: UInt64(i * 100),
+                isAdmin: false
+            )
+        }
+        XCTAssertEqual(store.items.count, RecentScansStore.maxItems)
+        XCTAssertEqual(store.items.first?.displayName, "Folder 17")
+
+        // Re-recording an older item promotes it to index 0 without duplicating
+        store.record(
+            displayName: "Folder 5",
+            paths: ["/tmp/folder_5"],
+            mountPath: nil,
+            volumeUUID: nil,
+            lastUsedBytes: 999,
+            isAdmin: false
+        )
+        XCTAssertEqual(store.items.count, RecentScansStore.maxItems)
+        XCTAssertEqual(store.items.first?.displayName, "Folder 5")
+        XCTAssertEqual(store.items.first?.lastUsedBytes, 999)
+
+        // Reload from UserDefaults verifies JSON round-trip
+        let reloaded = RecentScansStore(defaults: defaults)
+        XCTAssertEqual(reloaded.items, store.items)
     }
 
-    func testMultiSelectSummaryAndAdminIndependentOfFocus() {
-        let chosen = HomeSelectionState.chosenVolumes(
-            volumes: volumes,
-            selectedIDs: ["/", "/Volumes/T7"],
-            focusedID: "/"
+    @MainActor
+    func testRecentScansConnectivityResolver() {
+        let icon = NSImage(size: NSSize(width: 16, height: 16))
+        let usb = DiskVolume(
+            id: "/Volumes/USB 1",
+            name: "MyUSB",
+            mountPath: "/Volumes/USB 1",
+            volumeUUID: "UUID-USB-123",
+            filesystem: "APFS",
+            mediaKind: .flash,
+            group: .externalRemovable,
+            totalBytes: 64_000_000_000,
+            usedBytes: 12_000_000_000,
+            purgeableBytes: 0,
+            freeBytes: 52_000_000_000,
+            isReadOnly: false,
+            isTimeMachine: false,
+            icon: icon
         )
-        XCTAssertEqual(chosen.count, 2)
-        XCTAssertEqual(HomeSelectionState.targetLabel(chosen: chosen), "2 Drives Selected")
-        XCTAssertTrue(HomeSelectionState.scanEnabled(selectedIDs: ["/", "/Volumes/T7"], focusedID: nil))
+        let volItem = RecentScanItem(
+            id: "vol:UUID-USB-123",
+            displayName: "MyUSB",
+            paths: ["/Volumes/USB"],
+            kind: .volume,
+            mountPath: "/Volumes/USB",
+            volumeUUID: "UUID-USB-123"
+        )
+        // Matches by UUID even though mountPath changed to "/Volumes/USB 1"
+        XCTAssertEqual(RecentScansStore.status(for: volItem, mountedVolumes: [usb]), .connectedVolume(usb))
+        XCTAssertEqual(RecentScansStore.status(for: volItem, mountedVolumes: []), .disconnected)
+
+        let dirItem = RecentScanItem(
+            id: "dir:/tmp/exists",
+            displayName: "exists",
+            paths: ["/tmp/exists"],
+            kind: .folder
+        )
+        XCTAssertEqual(
+            RecentScansStore.status(for: dirItem, mountedVolumes: [], pathExists: { $0 == "/tmp/exists" }),
+            .connectedFolder
+        )
+        XCTAssertEqual(
+            RecentScansStore.status(for: dirItem, mountedVolumes: [], pathExists: { _ in false }),
+            .disconnected
+        )
+    }
+}
+
+final class HiddenBadgeLayoutTests: XCTestCase {
+    func testHiddenMarkFollowsShortNameAndStaysInsideLongName() {
+        let cell = nameCell(width: 220)
+        cell.textField?.stringValue = ".secret"
+        FileBrowserChrome.setHiddenBadge(cell, hidden: true)
+        cell.layoutSubtreeIfNeeded()
+        let badge = try! XCTUnwrap(FileBrowserChrome.hiddenBadge(in: cell))
+        let text = try! XCTUnwrap(cell.textField)
+        XCTAssertFalse(badge.isHidden)
+        XCTAssertEqual(badge.toolTip, "Hidden")
+        let textAlign = text.alignmentRect(forFrame: text.frame)
+        let badgeAlign = badge.alignmentRect(forFrame: badge.frame)
+        XCTAssertEqual(badgeAlign.minX, textAlign.maxX + 3, accuracy: 1.5)
+        // AppKit y grows upward, so a superscript sits above the name's midline.
+        XCTAssertGreaterThan(badgeAlign.midY, textAlign.midY)
+
+        cell.textField?.stringValue = ".hidden-file-with-a-very-long-name-that-should-truncate.txt"
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(badge.frame.maxX, cell.bounds.maxX - 2)
+        XCTAssertGreaterThan(badge.frame.minX, text.frame.minX)
+
+        FileBrowserChrome.setHiddenBadge(cell, hidden: false)
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertTrue(badge.isHidden)
+        XCTAssertEqual(badge.frame.width, 0, accuracy: 0.5)
+
+        FileBrowserChrome.setHiddenBadge(cell, hidden: true)
+        FileBrowserChrome.applyTruncation(cell, mode: .scrollName)
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertFalse(badge.isHidden)
+        XCTAssertEqual(badge.frame.maxX, cell.bounds.maxX - 3, accuracy: 1.5)
+        XCTAssertLessThanOrEqual(badge.frame.maxX, cell.bounds.maxX)
+    }
+
+    private func nameCell(width: CGFloat) -> NSTableCellView {
+        let cell = NSTableCellView(frame: NSRect(x: 0, y: 0, width: width, height: 22))
+        let icon = NSImageView()
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        let text = NSTextField(labelWithString: "")
+        text.translatesAutoresizingMaskIntoConstraints = false
+        text.lineBreakMode = .byTruncatingMiddle
+        cell.addSubview(icon)
+        cell.addSubview(text)
+        cell.imageView = icon
+        cell.textField = text
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+            icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 16),
+            icon.heightAnchor.constraint(equalToConstant: 16),
+            text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+            text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        FileBrowserChrome.installHiddenBadge(on: cell)
+        return cell
     }
 }

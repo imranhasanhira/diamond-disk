@@ -13,20 +13,20 @@ jobs:
   macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scanner-core
-      - name: Install cbindgen and just
-        run: |
-          cargo install cbindgen --locked --version 0.29.4
-          brew install just
+      - name: Install cbindgen
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cbindgen@0.29.4
       - name: Header drift
         run: |
-          cbindgen --config scanner-core/cbindgen.toml scanner-core --output /tmp/scanner_core.h
+          cbindgen --quiet --config scanner-core/cbindgen.toml scanner-core --output /tmp/scanner_core.h
           diff -u mac-app/Sources/CScannerCore/scanner_core.h /tmp/scanner_core.h
       - name: Rust tests
         run: |
@@ -58,21 +58,22 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: scanner-core
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "8.0.x"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('windows-app/**/*.csproj') }}
       - name: Rust tests
+        shell: bash
         run: |
           cargo test --manifest-path scanner-core/Cargo.toml
           cargo clippy --manifest-path scanner-core/Cargo.toml --all-targets -- -D warnings
@@ -89,11 +90,12 @@ jobs:
         shell: bash
         run: |
           objdump -p scanner-core/target/release/scanner_core.dll | tee /tmp/imports.txt
-          if grep -Eiq "ws2_32|winhttp|wininet" /tmp/imports.txt; then
+          # Rust std always imports ws2_32 on Windows. HTTP stacks are the app-level signal.
+          if grep -Eiq "winhttp|wininet" /tmp/imports.txt; then
             echo "network import in scanner_core.dll"
             exit 1
           fi
-          if grep -RInE "HttpClient|System\.Net" windows-app --include='*.cs' --include='*.csproj'; then
+          if grep -RInE --exclude-dir=obj --exclude-dir=bin "HttpClient|System\.Net" windows-app --include='*.cs' --include='*.csproj'; then
             echo "network API referenced in windows-app"
             exit 1
           fi
@@ -101,7 +103,7 @@ jobs:
   linux:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

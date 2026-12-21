@@ -10,6 +10,7 @@ use std::ffi::CString;
 use std::sync::Mutex;
 
 pub const FLAG_DIR: u16 = 1 << 0;
+pub const FLAG_HIDDEN: u16 = 1 << 1;
 pub const FLAG_VIRTUAL: u16 = 1 << 7;
 
 #[derive(Clone, Debug)]
@@ -26,6 +27,9 @@ impl NodeItem {
     }
     pub fn is_virtual(&self) -> bool {
         self.flags & FLAG_VIRTUAL != 0
+    }
+    pub fn is_hidden(&self) -> bool {
+        self.flags & FLAG_HIDDEN != 0
     }
 }
 

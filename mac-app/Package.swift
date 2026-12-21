@@ -30,6 +30,7 @@ let package = Package(
                 .linkedFramework("LocalAuthentication"),
                 .linkedFramework("Security"),
                 .linkedFramework("UserNotifications"),
+                .linkedFramework("CoreServices"),
             ]
         ),
         .target(

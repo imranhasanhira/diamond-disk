@@ -33,6 +33,12 @@ public final class ScanTabSession: ObservableObject, Identifiable {
     @Published public private(set) var rescanPath = ""
     @Published public private(set) var rescanFiles: UInt64 = 0
     @Published public private(set) var rescanBytes: UInt64 = 0
+    @Published public private(set) var liveSupported: Bool = false
+    @Published public private(set) var liveUnsupportedReason: String? = "Live monitoring unavailable"
+    @Published public private(set) var isLiveActive: Bool = false
+    @Published public var liveOverflowWarning: Bool = false
+    private var lastLiveGeneration: UInt64 = 0
+    private var livePoll: Task<Void, Never>?
     private var rescanPoll: Task<Void, Never>?
 
     public var isVolumeReadOnlyProvider: () -> Bool = { false }
@@ -70,10 +76,71 @@ public final class ScanTabSession: ObservableObject, Identifiable {
             currentRootId = 0
         }
         hasResolvedRoot = true
+        refreshLiveCapability()
         versionToken += 1
     }
 
+    public func refreshLiveCapability() {
+        guard !isVolumeEjected else {
+            liveSupported = false
+            liveUnsupportedReason = "Volume ejected"
+            stopLive()
+            return
+        }
+        let cap = engine.liveCapability()
+        liveSupported = cap.supported
+        liveUnsupportedReason = cap.reason
+        if !cap.supported && isLiveActive {
+            stopLive()
+        }
+    }
+
+    public func toggleLive() {
+        if isLiveActive {
+            stopLive()
+        } else {
+            startLive()
+        }
+    }
+
+    public func startLive() {
+        guard !isVolumeEjected, liveSupported, !isLiveActive else { return }
+        liveOverflowWarning = false
+        guard engine.startLiveWatch() else {
+            refreshLiveCapability()
+            return
+        }
+        isLiveActive = true
+        lastLiveGeneration = engine.pollLiveStatus().generation
+        let eng = engine
+        livePoll?.cancel()
+        livePoll = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self, self.isLiveActive else { return }
+                let snap = eng.pollLiveStatus()
+                if snap.overflow && !self.liveOverflowWarning {
+                    self.liveOverflowWarning = true
+                }
+                if snap.generation != self.lastLiveGeneration {
+                    self.lastLiveGeneration = snap.generation
+                    self.versionToken += 1
+                }
+            }
+        }
+    }
+
+    public func stopLive() {
+        livePoll?.cancel()
+        livePoll = nil
+        if isLiveActive {
+            engine.stopLiveWatch()
+            isLiveActive = false
+        }
+    }
+
     public func teardown() {
+        stopLive()
         rescanPoll?.cancel()
         rescanPoll = nil
         isRescanning = false
@@ -123,6 +190,9 @@ public final class ScanTabSession: ObservableObject, Identifiable {
 
     public func rescan(nodeId: UInt32) {
         guard !isVolumeEjected, !isRescanning else { return }
+        let restoreLive = isLiveActive
+        if restoreLive { stopLive() }
+        liveOverflowWarning = false
         isRescanning = true
         rescanPath = engine.getFullPath(nodeId: nodeId)
         rescanFiles = 0
@@ -146,6 +216,7 @@ public final class ScanTabSession: ObservableObject, Identifiable {
                 self.isRescanning = false
                 if ok {
                     self.versionToken += 1
+                    if restoreLive { self.startLive() }
                 } else {
                     self.deleteAlertMessage = "Could not rescan \"\(self.rescanPath)\"."
                 }
@@ -235,13 +306,15 @@ public final class WorkspaceTabManager: ObservableObject {
     @Published public var errorAlert: String?
 
     // Home screen state lives here so it survives tab switches.
-    @Published public var focusedVolumeID: String?
-    @Published public var selectedVolumeIDs: Set<String> = ["/"]
+    @Published public var selectedVolumeID: String?
+    public let recentScans: RecentScansStore
 
     /// Set by the window root to launch privileged scans (needs authentication + helper IPC).
     public var adminStarter: ((_ targets: [String], _ displayName: String, _ threads: UInt8, _ mountPath: String?) -> Void)?
     public var exclusionsProvider: () -> [String] = { [] }
     public var suppressPromptProvider: () -> Bool = { false }
+    public var volumeUUIDProvider: (String) -> String? = { _ in nil }
+    public var volumeUsedBytesProvider: (String) -> UInt64 = { _ in 0 }
 
     private let permissionManager: PermissionManager?
     private var cancellables = Set<AnyCancellable>()
@@ -250,6 +323,7 @@ public final class WorkspaceTabManager: ObservableObject {
     public init(permissionManager: PermissionManager? = nil, defaults: UserDefaults = .standard) {
         self.permissionManager = permissionManager
         self.defaults = defaults
+        self.recentScans = RecentScansStore(defaults: defaults)
         self.tabs = [WorkspaceTab(id: Self.homeTabId, kind: .home, title: "Home", icon: "house.fill", isClosable: false)]
 
         // Auto-start a persisted pending scan as soon as Full Disk Access appears.
@@ -290,6 +364,17 @@ public final class WorkspaceTabManager: ObservableObject {
         let tab = ScanTabSession(session: session, targets: targets, threadCount: threadCount, skippedProtectedFolders: skippedFolders)
         let icon = isAdmin ? "lock.shield.fill" : ((mountPath != nil) ? "internaldrive" : "folder")
         tabs.append(WorkspaceTab(id: tab.id, kind: .scan(tab), title: displayName, icon: icon, isClosable: true))
+        let recPaths = targets.isEmpty ? (mountPath.map { [$0] } ?? []) : targets
+        let volUUID = mountPath.flatMap { volumeUUIDProvider($0) }
+        let usedBytes = mountPath.map { volumeUsedBytesProvider($0) } ?? 0
+        recentScans.record(
+            displayName: displayName,
+            paths: recPaths,
+            mountPath: mountPath,
+            volumeUUID: volUUID,
+            lastUsedBytes: usedBytes,
+            isAdmin: isAdmin
+        )
         select(tab.id)
         return tab
     }
@@ -392,6 +477,19 @@ public final class WorkspaceTabManager: ObservableObject {
         guard tabs.contains(where: { $0.id == id }) else { return }
         selectedTabId = id
         for t in scanTabs { t.isActiveTab = (t.id == id) }
+    }
+
+    /// Finds an already-open tab matching a recent scan item so clicking it focuses instead of duplicating.
+    public func existingTabID(for item: RecentScanItem, resolvedVolume: DiskVolume?) -> String? {
+        for tab in scanTabs {
+            if let vol = resolvedVolume, tab.session.scannedMountPath == vol.mountPath {
+                return tab.id
+            }
+            if item.kind == .folder, !item.paths.isEmpty, tab.targets == item.paths {
+                return tab.id
+            }
+        }
+        return nil
     }
 
     /// Switches to Home without modifying any scan tab.

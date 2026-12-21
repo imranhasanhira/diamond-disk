@@ -224,6 +224,7 @@ public struct FileTreeOutlineView: NSViewRepresentable {
                         tf.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -4),
                         tf.centerYAnchor.constraint(equalTo: v.centerYAnchor),
                     ])
+                    FileBrowserChrome.installHiddenBadge(on: v)
                     return v
                 }()
                 cell.imageView?.image = cachedIcon(for: info)
@@ -231,9 +232,9 @@ public struct FileTreeOutlineView: NSViewRepresentable {
                 if info.isPermDenied { suffix = " [DENIED]" }
                 else if info.isVirtual { suffix = " [VRT]" }
                 else if info.isPackage { suffix = " [PKG]" }
-                else if info.isHidden { suffix = " [HDN]" }
                 else if info.isSymlink { suffix = " [LNK]" }
                 cell.textField?.stringValue = info.name + suffix
+                FileBrowserChrome.setHiddenBadge(cell, hidden: info.isHidden)
                 cell.textField?.textColor = info.isPermDenied ? .systemOrange : (info.isHidden ? .secondaryLabelColor : .labelColor)
                 FileBrowserChrome.applyTruncation(cell, mode: parent.truncationMode)
                 cell.toolTip = info.name

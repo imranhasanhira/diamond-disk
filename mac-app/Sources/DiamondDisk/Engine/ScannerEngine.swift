@@ -90,6 +90,11 @@ public protocol ScannerEngineProtocol: AnyObject {
     func getDeniedNodes(offset: UInt32, limit: UInt32) -> [UInt32]
     /// Lock-free depth-1/2 byte buckets of an in-flight scan (empty when unsupported).
     func pollLivePreview() -> [LivePreviewBucket]
+    /// Live OS-event monitoring capability and lifecycle.
+    func liveCapability() -> (supported: Bool, reason: String?)
+    @discardableResult func startLiveWatch() -> Bool
+    func stopLiveWatch()
+    func pollLiveStatus() -> LiveWatchSnapshot
     /// Idempotent: cancels any running scan and frees the native arena immediately.
     func close()
 }
@@ -97,7 +102,25 @@ public protocol ScannerEngineProtocol: AnyObject {
 public extension ScannerEngineProtocol {
     func pollLivePreview() -> [LivePreviewBucket] { [] }
     func pollRescanProgress() -> (files: UInt64, bytes: UInt64, running: Bool) { (0, 0, false) }
+    func liveCapability() -> (supported: Bool, reason: String?) { (false, "Live monitoring unavailable") }
+    @discardableResult func startLiveWatch() -> Bool { false }
+    func stopLiveWatch() {}
+    func pollLiveStatus() -> LiveWatchSnapshot { LiveWatchSnapshot() }
     func close() {}
+}
+
+public struct LiveWatchSnapshot: Equatable {
+    public var active: Bool = false
+    public var generation: UInt64 = 0
+    public var overflow: Bool = false
+    public var eventsApplied: UInt64 = 0
+
+    public init(active: Bool = false, generation: UInt64 = 0, overflow: Bool = false, eventsApplied: UInt64 = 0) {
+        self.active = active
+        self.generation = generation
+        self.overflow = overflow
+        self.eventsApplied = eventsApplied
+    }
 }
 
 /// One depth-1 or depth-2 directory bucket from `scanner_poll_live_preview`.
@@ -249,6 +272,54 @@ public final class RustScannerEngine: ScannerEngineProtocol {
     public func cancel() {
         guard let h = handle else { return }
         scanner_cancel(h)
+    }
+
+    public func liveCapability() -> (supported: Bool, reason: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return (false, "Scan closed") }
+        var reasonCode: UInt8 = 0
+        let ok = scanner_live_capability(h, &reasonCode)
+        if ok { return (true, nil) }
+        switch reasonCode {
+        case 1: return (false, "Live unavailable on Administrator snapshots")
+        case 2: return (false, "Live unavailable on network volumes")
+        case 3: return (false, "Live unavailable on read-only volumes")
+        case 4: return (false, "Live unavailable on this filesystem")
+        case 5: return (false, "Live unavailable: directory count exceeds watch limit")
+        case 6: return (false, "Live unavailable for multi-folder scans on this platform")
+        case 7: return (false, "Live unavailable: path not found")
+        default: return (false, "Live monitoring unsupported on this platform")
+        }
+    }
+
+    @discardableResult
+    public func startLiveWatch() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return false }
+        return scanner_live_start(h)
+    }
+
+    public func stopLiveWatch() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return }
+        scanner_live_stop(h)
+    }
+
+    public func pollLiveStatus() -> LiveWatchSnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return LiveWatchSnapshot() }
+        var s = LiveWatchStatus()
+        scanner_live_poll(h, &s)
+        return LiveWatchSnapshot(
+            active: s.active != 0,
+            generation: s.generation,
+            overflow: s.overflow != 0,
+            eventsApplied: s.events_applied
+        )
     }
 
     public func getChildCount(parentId: UInt32, includeHidden: Bool) -> Int {

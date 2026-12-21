@@ -201,6 +201,12 @@ struct WindowRootView: View {
     private func wireTabManager() {
         tabManager.exclusionsProvider = { prefs.excludedPaths }
         tabManager.suppressPromptProvider = { prefs.suppressLimitedAccessPrompt }
+        tabManager.volumeUUIDProvider = { mountPath in
+            volumeMonitor.volumes.first(where: { $0.mountPath == mountPath })?.volumeUUID
+        }
+        tabManager.volumeUsedBytesProvider = { mountPath in
+            volumeMonitor.volumes.first(where: { $0.mountPath == mountPath })?.usedBytes ?? 0
+        }
         tabManager.adminStarter = { targets, displayName, threads, mountPath in
             startAdminScan(targets: targets, displayName: displayName, threads: threads, mountPath: mountPath)
         }
