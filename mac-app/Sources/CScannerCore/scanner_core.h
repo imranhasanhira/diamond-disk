@@ -169,6 +169,13 @@ typedef struct RescanProgress {
   uint8_t running;
 } RescanProgress;
 
+typedef struct LiveWatchStatus {
+  uint8_t active;
+  uint64_t generation;
+  uint8_t overflow;
+  uint64_t events_applied;
+} LiveWatchStatus;
+
 /**
  * Fixed-layout volume record for `scanner_list_volumes`.
  */
@@ -261,6 +268,14 @@ void scanner_poll_rescan_progress(const struct ScanHandle *handle,
                                   struct RescanProgress *out_progress);
 
 bool scanner_rescan_in_progress(const struct ScanHandle *handle);
+
+bool scanner_live_capability(const struct ScanHandle *handle, uint8_t *out_reason);
+
+bool scanner_live_start(struct ScanHandle *handle);
+
+void scanner_live_stop(struct ScanHandle *handle);
+
+void scanner_live_poll(const struct ScanHandle *handle, struct LiveWatchStatus *out_status);
 
 size_t scanner_get_denied_nodes(const struct ScanHandle *handle,
                                 uint32_t offset,

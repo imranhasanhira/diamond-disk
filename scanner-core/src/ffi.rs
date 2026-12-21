@@ -8,6 +8,8 @@ use crate::search::search_tree;
 #[cfg(unix)]
 use crate::snapshot::{open_mmap_fd, write_snapshot_fd};
 use crate::tree::ScanTree;
+pub use crate::watcher::LiveWatchStatus;
+use crate::watcher::{live_watch_capability, LiveWatchState, LiveWatcher, UnsupportedReason};
 use rustc_hash::FxHashSet;
 use std::ffi::CStr;
 pub use crate::platform::InspectorMeta;
@@ -52,6 +54,10 @@ pub struct ScanHandle {
     rescan_busy: AtomicBool,
     rescan_cancel: Arc<AtomicBool>,
     rescan_progress: Mutex<Arc<ProgressCounters>>,
+    excludes: Arc<FxHashSet<Vec<u8>>>,
+    is_mmap_snapshot: bool,
+    live_state: Arc<LiveWatchState>,
+    live_watcher: Mutex<Option<LiveWatcher>>,
 }
 
 impl ScanHandle {
@@ -60,6 +66,8 @@ impl ScanHandle {
         cancel_flag: Arc<AtomicBool>,
         tree: Arc<RwLock<Option<ScanTree>>>,
         worker: Option<JoinHandle<()>>,
+        excludes: Arc<FxHashSet<Vec<u8>>>,
+        is_mmap_snapshot: bool,
     ) -> Self {
         Self {
             progress,
@@ -69,7 +77,20 @@ impl ScanHandle {
             rescan_busy: AtomicBool::new(false),
             rescan_cancel: Arc::new(AtomicBool::new(false)),
             rescan_progress: Mutex::new(Arc::new(ProgressCounters::new(0))),
+            excludes,
+            is_mmap_snapshot,
+            live_state: Arc::new(LiveWatchState::default()),
+            live_watcher: Mutex::new(None),
         }
+    }
+
+    fn stop_live(&self) {
+        if let Ok(mut slot) = self.live_watcher.lock() {
+            if let Some(mut w) = slot.take() {
+                w.stop();
+            }
+        }
+        self.live_state.active.store(false, Ordering::Release);
     }
 
     fn wait_for_rescan(&self) {
@@ -138,9 +159,16 @@ pub unsafe extern "C" fn scanner_start(config: *const ScanConfig) -> *mut ScanHa
         let t_clone = Arc::clone(&tree_slot);
         let thread_count = cfg.thread_count;
 
+        let excludes_arc = Arc::new(excludes);
+        let ex_clone = Arc::clone(&excludes_arc);
         let worker = thread::spawn(move || {
-            let (arenas, scan_state) =
-                run_scan(targets, excludes, thread_count, Arc::clone(&p_clone), c_clone);
+            let (arenas, scan_state) = run_scan(
+                targets,
+                (*ex_clone).clone(),
+                thread_count,
+                Arc::clone(&p_clone),
+                c_clone,
+            );
             match scan_state {
                 ScanState::Done => {
                     p_clone.set_state(ScanState::Merging);
@@ -161,6 +189,8 @@ pub unsafe extern "C" fn scanner_start(config: *const ScanConfig) -> *mut ScanHa
             cancel_flag,
             tree_slot,
             Some(worker),
+            excludes_arc,
+            false,
         )))
     }))
     .unwrap_or(std::ptr::null_mut())
@@ -217,6 +247,7 @@ pub unsafe extern "C" fn scanner_free(handle: *mut ScanHandle) {
             return;
         }
         (*handle).cancel_flag.store(true, Ordering::Release);
+        (*handle).stop_live();
         (*handle).wait_for_rescan();
         let mut h = Box::from_raw(handle);
         if let Some(worker) = h.worker.take() {
@@ -267,6 +298,8 @@ pub unsafe extern "C" fn scanner_open_mmap_fd(fd: libc::c_int) -> *mut ScanHandl
             Arc::new(AtomicBool::new(false)),
             Arc::new(RwLock::new(Some(tree))),
             None,
+            Arc::new(FxHashSet::default()),
+            true,
         )))
     }))
     .unwrap_or(std::ptr::null_mut())
@@ -566,6 +599,116 @@ pub unsafe extern "C" fn scanner_rescan_in_progress(handle: *const ScanHandle) -
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn scanner_live_capability(
+    handle: *const ScanHandle,
+    out_reason: *mut u8,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            if !out_reason.is_null() {
+                *out_reason = UnsupportedReason::PathNotFound as u8;
+            }
+            return false;
+        }
+        let h = &*handle;
+        let (roots, dir_count) = {
+            let Ok(guard) = h.tree.read() else {
+                if !out_reason.is_null() {
+                    *out_reason = UnsupportedReason::PathNotFound as u8;
+                }
+                return false;
+            };
+            let Some(ref tree) = *guard else {
+                if !out_reason.is_null() {
+                    *out_reason = UnsupportedReason::PathNotFound as u8;
+                }
+                return false;
+            };
+            (tree.watch_roots(), tree.dir_count())
+        };
+        match live_watch_capability(&roots, dir_count, h.is_mmap_snapshot) {
+            Ok(()) => {
+                if !out_reason.is_null() {
+                    *out_reason = UnsupportedReason::None as u8;
+                }
+                true
+            }
+            Err(reason) => {
+                if !out_reason.is_null() {
+                    *out_reason = reason as u8;
+                }
+                false
+            }
+        }
+    }))
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn scanner_live_start(handle: *mut ScanHandle) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            return false;
+        }
+        let h = &*handle;
+        h.stop_live();
+        let (roots, dir_count) = {
+            let Ok(guard) = h.tree.read() else {
+                return false;
+            };
+            let Some(ref tree) = *guard else {
+                return false;
+            };
+            (tree.watch_roots(), tree.dir_count())
+        };
+        if live_watch_capability(&roots, dir_count, h.is_mmap_snapshot).is_err() {
+            return false;
+        }
+        match LiveWatcher::start(
+            roots,
+            Arc::clone(&h.excludes),
+            Arc::clone(&h.tree),
+            Arc::clone(&h.live_state),
+        ) {
+            Ok(w) => {
+                if let Ok(mut slot) = h.live_watcher.lock() {
+                    *slot = Some(w);
+                }
+                true
+            }
+            Err(reason) => {
+                h.live_state.reason.store(reason as u8, Ordering::Release);
+                false
+            }
+        }
+    }))
+    .unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn scanner_live_stop(handle: *mut ScanHandle) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            return;
+        }
+        (*handle).stop_live();
+    }));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn scanner_live_poll(
+    handle: *const ScanHandle,
+    out_status: *mut LiveWatchStatus,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out_status.is_null() {
+            return;
+        }
+        *out_status = (*handle).live_state.snapshot();
+    }));
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn scanner_get_denied_nodes(
     handle: *const ScanHandle,
     offset: u32,
@@ -741,6 +884,8 @@ pub unsafe extern "C" fn scanner_open_mmap_named(
             Arc::new(AtomicBool::new(false)),
             Arc::new(RwLock::new(Some(tree))),
             None,
+            Arc::new(FxHashSet::default()),
+            true,
         )))
     }))
     .unwrap_or(std::ptr::null_mut())

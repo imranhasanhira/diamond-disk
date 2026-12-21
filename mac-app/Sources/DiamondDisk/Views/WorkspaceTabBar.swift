@@ -1,6 +1,7 @@
+import AppKit
 import SwiftUI
 
-/// Always-visible 32 pt tab strip: pinned **Home** tab, scrollable scan tabs, and a `+` button.
+/// Always-visible 32 pt tab strip: pinned **Home** tab, scrollable scan tabs with `+` right after the last tab, and Preferences at the right end.
 public struct WorkspaceTabBar: View {
     @ObservedObject var manager: WorkspaceTabManager
 
@@ -17,18 +18,31 @@ public struct WorkspaceTabBar: View {
                     ForEach(manager.tabs.filter { $0.isClosable }) { tab in
                         tabItem(tab)
                     }
+                    Button {
+                        manager.switchToHome()
+                    } label: {
+                        Image(systemName: "plus")
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("New Scan (Home) — Cmd+T")
+                    .accessibilityLabel("New Scan")
                 }
                 .padding(.horizontal, 4)
             }
             Spacer(minLength: 0)
+            Divider().frame(height: 16)
             Button {
-                manager.switchToHome()
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
             } label: {
-                Image(systemName: "plus")
-                    .frame(width: 28, height: Self.height)
+                Image(systemName: "gearshape")
+                    .frame(width: 30, height: Self.height)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("New Scan (Home) — Cmd+T")
+            .help("Preferences (Cmd+,)")
+            .accessibilityLabel("Preferences")
         }
         .frame(height: Self.height)
         .background(.bar)

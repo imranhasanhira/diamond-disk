@@ -128,19 +128,15 @@ public sealed partial class MainWindow : Window
         foreach (var vol in _volumes)
         {
             var row = new StackPanel { Spacing = 4, Padding = new Thickness(8) };
-            var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            var check = new CheckBox { IsChecked = _selected.Contains(vol.Id) };
             var id = vol.Id;
-            check.Checked += (_, _) => _selected.Add(id);
-            check.Unchecked += (_, _) => _selected.Remove(id);
+            var isSelected = _focused == id || (_focused == null && vol.Id == _volumes[0].Id);
+            if (isSelected) row.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(32, 14, 165, 233));
             var name = new TextBlock { Text = vol.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
-            top.Children.Add(check);
-            top.Children.Add(name);
-            row.Children.Add(top);
+            row.Children.Add(name);
             row.Children.Add(new ProgressBar { Minimum = 0, Maximum = 1, Value = vol.UsedBytes == 0 ? 0 : 0.5 });
             row.Children.Add(new TextBlock { Text = $"Used {_prefs.FormatBytes(vol.UsedBytes)}", Opacity = 0.7 });
             row.DoubleTapped += (_, _) => OpenScan([id], vol.Name, false);
-            row.Tapped += (_, _) => { _focused = id; };
+            row.Tapped += (_, _) => { _focused = id; _selected.Clear(); _selected.Add(id); Render(); };
             stack.Children.Add(row);
         }
         var drop = new Border { BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Gray), BorderThickness = new Thickness(1), Padding = new Thickness(16), Margin = new Thickness(0, 12, 0, 0) };
@@ -247,11 +243,16 @@ public sealed partial class MainWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Padding = new Thickness(8, 4, 8, 4) };
-        var home = new Button { Content = "Home" }; home.Click += (_, _) => { _active = 0; Render(); };
-        bar.Children.Add(home);
         bar.Children.Add(new TextBlock { Text = _prefs.Visualization, VerticalAlignment = VerticalAlignment.Center });
         var search = new Button { Content = "Search" }; search.Click += (_, _) => ShowSearch();
         bar.Children.Add(search);
+        var hiddenBtn = new Button
+        {
+            Content = new FontIcon { FontFamily = new FontFamily("Segoe MDL2 Assets"), Glyph = "\uED1A", FontSize = 14, Opacity = _prefs.ShowHidden ? 1 : 0.45 },
+        };
+        ToolTipService.SetToolTip(hiddenBtn, _prefs.ShowHidden ? "Hide hidden files" : "Show hidden files");
+        hiddenBtn.Click += (_, _) => { _prefs.ShowHidden = !_prefs.ShowHidden; _prefs.Save(); Render(); };
+        bar.Children.Add(hiddenBtn);
         var rescan = new Button { Content = tab.Rescanning ? "…" : "Rescan", IsEnabled = !tab.Rescanning };
         rescan.Click += (_, _) => StartRescan();
         bar.Children.Add(rescan);
@@ -298,7 +299,15 @@ public sealed partial class MainWindow : Window
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(88) });
             var label = _prefs.Truncation == "Middle" ? Layouts.MiddleTruncate(child.Name, 42) : child.Name;
-            row.Children.Add(new TextBlock { Text = label });
+            var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            nameRow.Children.Add(new TextBlock { Text = label });
+            if (child.IsHidden)
+            {
+                var mark = new FontIcon { FontFamily = new FontFamily("Segoe MDL2 Assets"), Glyph = "\uED1A", FontSize = 10, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Top };
+                ToolTipService.SetToolTip(mark, "Hidden");
+                nameRow.Children.Add(mark);
+            }
+            row.Children.Add(nameRow);
             var size = new TextBlock { Text = _prefs.FormatBytes(child.Size), HorizontalAlignment = HorizontalAlignment.Right };
             Grid.SetColumn(size, 1);
             row.Children.Add(size);

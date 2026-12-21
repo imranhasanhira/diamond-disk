@@ -1,9 +1,8 @@
 # Visual assets
 
-Placeholder checklist for README screenshots. Capture Light and Dark variants at 2x.
+README screenshots of the real macOS app, captured from generated sample volumes. No personal files or local volume names.
 
-- [ ] `hero-dark.png` / `hero-light.png` — analysis window
-- [ ] `home-dark.png` / `home-light.png` — two-panel Home screen
-- [ ] optional 4-visualization collage
-
-Until those files exist, the README still links the paths so a later screenshot drop does not require a layout rewrite.
+- `home.png` — Home screen with a 1 TB SSD and a 512 GB flash disk
+- `scan.png` — mid-scan dialog on the 742.6 GB sample disk
+- `sunburst.png` — analysis split with Sunburst
+- `treemap.png` — analysis split with Treemap

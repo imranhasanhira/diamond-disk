@@ -12,8 +12,9 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, MAX_PATH,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FindClose, FindFirstFileExW, FindNextFileW, GetCompressedFileSizeW,
-    GetDiskFreeSpaceExW, GetDriveTypeW, GetFileAttributesW, GetLogicalDrives, GetVolumeInformationW,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FindClose, FindFirstFileExW, FindNextFileW,
+    GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileAttributesW,
+    GetFileInformationByHandle, GetLogicalDrives, GetVolumeInformationW,
     FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
     FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS,
@@ -197,12 +198,17 @@ where
             } else {
                 allocated_for(&child_w, &data)
             };
+            let (file_id, link_count) = if reparse || (flags & FLAG_DIR) != 0 {
+                (0, 1)
+            } else {
+                file_id_and_links(&child_w)
+            };
             on_entry(DirEntry {
                 name: &owned,
                 alloc_bytes: alloc,
                 flags,
-                file_id: 0,
-                link_count: 1,
+                file_id,
+                link_count,
             });
         }
         let ok = unsafe { FindNextFileW(handle, &mut data) };
@@ -214,6 +220,33 @@ where
         FindClose(handle);
     }
     Ok(())
+}
+
+fn file_id_and_links(path_w: &[u16]) -> (u64, u32) {
+    let handle = unsafe {
+        CreateFileW(
+            path_w.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return (0, 1);
+    }
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(handle, &mut info) };
+    unsafe {
+        CloseHandle(handle);
+    }
+    if ok == 0 {
+        return (0, 1);
+    }
+    let id = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
+    (id, info.nNumberOfLinks.max(1))
 }
 
 pub fn volume_used_bytes_if_mount_point(path: &[u8]) -> u64 {
@@ -443,7 +476,11 @@ pub fn list_volumes() -> Vec<VolumeRecord> {
 }
 
 pub fn inspector_meta(path: &[u8]) -> Option<InspectorMeta> {
-    let w = to_wide(path);
+    let mut trimmed = path;
+    while trimmed.len() > 3 && (trimmed.ends_with(b"\\") || trimmed.ends_with(b"/")) {
+        trimmed = &trimmed[..trimmed.len() - 1];
+    }
+    let w = to_wide(trimmed);
     let attrs = unsafe { GetFileAttributesW(w.as_ptr()) };
     if attrs == u32::MAX {
         return None;

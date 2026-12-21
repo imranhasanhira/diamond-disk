@@ -42,6 +42,7 @@ public struct DiskVolume: Identifiable, Hashable {
     public let id: String // mount path
     public let name: String
     public let mountPath: String
+    public let volumeUUID: String?
     public let filesystem: String
     public let mediaKind: VolumeMediaKind
     public let group: VolumeGroup
@@ -53,8 +54,40 @@ public struct DiskVolume: Identifiable, Hashable {
     public let isTimeMachine: Bool
     public let icon: NSImage
 
+    public init(
+        id: String,
+        name: String,
+        mountPath: String,
+        volumeUUID: String? = nil,
+        filesystem: String,
+        mediaKind: VolumeMediaKind,
+        group: VolumeGroup,
+        totalBytes: UInt64,
+        usedBytes: UInt64,
+        purgeableBytes: UInt64,
+        freeBytes: UInt64,
+        isReadOnly: Bool,
+        isTimeMachine: Bool,
+        icon: NSImage
+    ) {
+        self.id = id
+        self.name = name
+        self.mountPath = mountPath
+        self.volumeUUID = volumeUUID
+        self.filesystem = filesystem
+        self.mediaKind = mediaKind
+        self.group = group
+        self.totalBytes = totalBytes
+        self.usedBytes = usedBytes
+        self.purgeableBytes = purgeableBytes
+        self.freeBytes = freeBytes
+        self.isReadOnly = isReadOnly
+        self.isTimeMachine = isTimeMachine
+        self.icon = icon
+    }
+
     public static func == (lhs: DiskVolume, rhs: DiskVolume) -> Bool {
-        lhs.id == rhs.id && lhs.usedBytes == rhs.usedBytes && lhs.totalBytes == rhs.totalBytes && lhs.isReadOnly == rhs.isReadOnly
+        lhs.id == rhs.id && lhs.usedBytes == rhs.usedBytes && lhs.totalBytes == rhs.totalBytes && lhs.isReadOnly == rhs.isReadOnly && lhs.volumeUUID == rhs.volumeUUID
     }
     public func hash(into hasher: inout Hasher) {
         hasher.combine(id)
@@ -105,6 +138,7 @@ public final class VolumeMonitor: ObservableObject {
             .volumeIsLocalKey,
             .volumeIsReadOnlyKey,
             .volumeIsBrowsableKey,
+            .volumeUUIDStringKey,
         ]
         guard let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) else {
             return
@@ -145,10 +179,12 @@ public final class VolumeMonitor: ObservableObject {
             }
 
             let icon = NSWorkspace.shared.icon(forFile: path)
+            let volumeUUID = vals?.volumeUUIDString
             result.append(DiskVolume(
                 id: path,
                 name: name.isEmpty ? path : name,
                 mountPath: path,
+                volumeUUID: volumeUUID,
                 filesystem: fsName.uppercased(),
                 mediaKind: mediaKind,
                 group: group,

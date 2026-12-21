@@ -70,7 +70,8 @@ fn is_hard_blocked(canonical: &str) -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        let upper = canonical.replace('/', "\\").to_ascii_uppercase();
+        let upper_owned = canonical.replace('/', "\\").to_ascii_uppercase();
+        let upper = upper_owned.strip_prefix("\\\\?\\").unwrap_or(&upper_owned);
         if upper.len() == 3 && upper.as_bytes()[1] == b':' && upper.as_bytes()[2] == b'\\' {
             return true;
         }
@@ -141,8 +142,12 @@ mod tests {
 
     #[test]
     fn hard_blocks_root_and_allows_user_symlink_flag() {
+        #[cfg(not(windows))]
+        let root = "/";
+        #[cfg(windows)]
+        let root = "C:\\";
         assert_eq!(
-            evaluate_safety("/", 0, false, false),
+            evaluate_safety(root, 0, false, false),
             SafetyVerdict::HardBlocked
         );
         assert_eq!(

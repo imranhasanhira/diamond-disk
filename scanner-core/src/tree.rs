@@ -310,6 +310,30 @@ pub struct ScanTree {
     pub(crate) visible_cache: Option<VisibleChildrenCache>,
 }
 
+/// Surgical filesystem event passed to `ScanTree::apply_live_events`.
+pub enum LivePathEvent {
+    UpsertFile {
+        path: Vec<u8>,
+        allocated_bytes: u64,
+        flags: u16,
+    },
+    Delete {
+        path: Vec<u8>,
+    },
+    ReplaceSubtree {
+        path: Vec<u8>,
+        subtree: Box<ScanTree>,
+    },
+}
+
+/// Summary returned by `ScanTree::apply_live_events`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LiveApplyStats {
+    pub mutated: bool,
+    pub events_applied: u64,
+    pub overflow: bool,
+}
+
 impl ScanTree {
     /// Streaming consume-and-drop merge into a parent-grouped SoA + LZ4-blocked `ScanTree`.
     pub fn merge(arenas: Vec<ThreadArena>, total_volume_used_bytes: u64) -> Self {
@@ -1230,6 +1254,279 @@ impl ScanTree {
         let sub = ScanTree::merge(arenas, 0);
         self.apply_rescan_subtree(node_id, &sub)
     }
+
+    /// Returns the real (non-virtual, non-deleted) top-level scan roots stored under node 0.
+    pub fn watch_roots(&self) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for cid in self.raw_children_vec(0) {
+            let fl = self.node_flags(cid);
+            if (fl & (FLAG_VIRTUAL | FLAG_DELETED)) != 0 {
+                continue;
+            }
+            let name = self.node_name(cid);
+            if !name.is_empty() {
+                out.push(name);
+            }
+        }
+        out
+    }
+
+    /// Approximate total directory count (used by Linux `inotify` watch-budget gating).
+    pub fn dir_count(&self) -> usize {
+        let base_dirs = self.storage.dirs().len();
+        let extra_dirs = self
+            .appended_nodes
+            .iter()
+            .filter(|n| (n.flags & (FLAG_DIR | FLAG_DELETED)) == FLAG_DIR)
+            .count();
+        base_dirs + extra_dirs
+    }
+
+    fn normalize_abs_path(path: &[u8]) -> &[u8] {
+        let mut p = path;
+        while p.len() > 1 && (p.ends_with(b"/") || p.ends_with(b"\\")) {
+            p = &p[..p.len() - 1];
+        }
+        p
+    }
+
+    fn find_root_for_path<'a>(&self, abs_path: &'a [u8]) -> Option<(u32, &'a [u8])> {
+        let target = Self::normalize_abs_path(abs_path);
+        let mut best: Option<(u32, usize, &'a [u8])> = None;
+        for cid in self.raw_children_vec(0) {
+            let fl = self.node_flags(cid);
+            if (fl & (FLAG_VIRTUAL | FLAG_DELETED)) != 0 {
+                continue;
+            }
+            let rname = self.node_name(cid);
+            let root = Self::normalize_abs_path(&rname);
+            if root == b"/" {
+                if let Some(rel) = target.strip_prefix(b"/") {
+                    if best.map(|(_, len, _)| 1 > len).unwrap_or(true) {
+                        best = Some((cid, 1, rel));
+                    }
+                }
+            } else if target == root {
+                return Some((cid, b""));
+            } else if let Some(rest) = target.strip_prefix(root) {
+                if let Some(rel) = rest.strip_prefix(b"/").or_else(|| rest.strip_prefix(b"\\")) {
+                    if best.map(|(_, len, _)| root.len() > len).unwrap_or(true) {
+                        best = Some((cid, root.len(), rel));
+                    }
+                }
+            }
+        }
+        best.map(|(id, _, rel)| (id, rel))
+    }
+
+    fn find_direct_child_by_name(&self, parent_id: u32, name: &[u8]) -> Option<u32> {
+        for cid in self.raw_children_vec(parent_id) {
+            let fl = self.node_flags(cid);
+            if (fl & (FLAG_DELETED | FLAG_VIRTUAL)) != 0 {
+                continue;
+            }
+            if self.with_node_name(cid, |n| n == name) {
+                return Some(cid);
+            }
+        }
+        None
+    }
+
+    /// O(depth) lookup of a live (non-deleted, non-virtual) node by absolute path.
+    /// Zero persistent HashMap memory overhead.
+    pub fn find_node_by_path(&self, abs_path: &[u8]) -> Option<u32> {
+        let (mut cur, rel) = self.find_root_for_path(abs_path)?;
+        if rel.is_empty() {
+            return Some(cur);
+        }
+        for part in rel.split(|&b| b == b'/' || b == b'\\') {
+            if part.is_empty() {
+                continue;
+            }
+            cur = self.find_direct_child_by_name(cur, part)?;
+        }
+        Some(cur)
+    }
+
+    fn set_node_flags(&mut self, node_id: u32, flags: u16) {
+        let base_len = self.storage.base_node_count();
+        let idx = node_id as usize;
+        if idx < base_len {
+            self.storage.flags_mut()[idx] = flags;
+        } else if let Some(n) = self.appended_nodes.get_mut(idx - base_len) {
+            n.flags = flags;
+        }
+    }
+
+    fn append_overlay_node(&mut self, parent_id: u32, name: &[u8], size_bytes: u64, flags: u16) -> u32 {
+        let new_id = self.total_node_count() as u32;
+        let name_off = self.appended_names.len() as u32;
+        self.appended_names.extend_from_slice(name);
+        self.appended_nodes.push(FileNode {
+            size_bytes,
+            parent: parent_id,
+            name_offset: name_off,
+            name_len: name.len().min(u16::MAX as usize) as u16,
+            flags,
+        });
+        if (flags & FLAG_DIR) != 0 {
+            self.appended_item_counts.insert(new_id, 0);
+        }
+        let mut kids = self.raw_children_vec(parent_id);
+        kids.push(new_id);
+        kids.sort_unstable_by_key(|&b| std::cmp::Reverse(self.node_size(b)));
+        self.mutated_children_override.insert(parent_id, kids);
+        new_id
+    }
+
+    fn propagate_ancestor_deltas(&mut self, start_parent: u32, size_delta: i128, items_delta: i64) {
+        let mut cur = start_parent;
+        let mut guard = 0usize;
+        while cur != NO_PARENT && (cur as usize) < self.total_node_count() && guard < 1024 {
+            if size_delta != 0 {
+                let updated = (self.node_size(cur) as i128 + size_delta).max(0) as u64;
+                self.set_node_size(cur, updated);
+            }
+            if items_delta != 0 {
+                let updated = (self.item_count(cur) as i64 + items_delta).max(0) as u32;
+                self.set_item_count(cur, updated);
+            }
+            self.sort_children_of(cur);
+            cur = self.node_parent(cur);
+            guard += 1;
+        }
+    }
+
+    fn ensure_dir_chain(&mut self, abs_dir: &[u8]) -> Option<u32> {
+        let (mut cur, rel) = self.find_root_for_path(abs_dir)?;
+        if rel.is_empty() {
+            return Some(cur);
+        }
+        for part in rel.split(|&b| b == b'/' || b == b'\\') {
+            if part.is_empty() {
+                continue;
+            }
+            if let Some(next) = self.find_direct_child_by_name(cur, part) {
+                if (self.node_flags(next) & FLAG_DIR) == 0 {
+                    // Existing file replaced by a directory: flag old file deleted first.
+                    self.mark_deleted(next);
+                    let new_dir = self.append_overlay_node(cur, part, 0, FLAG_DIR);
+                    self.propagate_ancestor_deltas(cur, 0, 1);
+                    cur = new_dir;
+                } else {
+                    cur = next;
+                }
+            } else {
+                let new_dir = self.append_overlay_node(cur, part, 0, FLAG_DIR);
+                self.propagate_ancestor_deltas(cur, 0, 1);
+                cur = new_dir;
+            }
+        }
+        Some(cur)
+    }
+
+    /// Surgical O(depth) file upsert. Returns `false` with zero allocations when unchanged.
+    pub fn upsert_file_by_path(&mut self, abs_path: &[u8], allocated_bytes: u64, flags: u16) -> bool {
+        let target = Self::normalize_abs_path(abs_path);
+        let Some((root_id, rel)) = self.find_root_for_path(target) else {
+            return false;
+        };
+        if rel.is_empty() {
+            return false;
+        }
+        let clean_flags = flags & !(FLAG_DIR | FLAG_DELETED | FLAG_VIRTUAL);
+
+        let parts: Vec<&[u8]> = rel.split(|&b| b == b'/').filter(|p| !p.is_empty()).collect();
+        let Some((&file_name, dir_parts)) = parts.split_last() else {
+            return false;
+        };
+
+        let mut parent_id = root_id;
+        for &part in dir_parts {
+            if let Some(next) = self.find_direct_child_by_name(parent_id, part) {
+                if (self.node_flags(next) & FLAG_DIR) == 0 {
+                    self.mark_deleted(next);
+                    let new_dir = self.append_overlay_node(parent_id, part, 0, FLAG_DIR);
+                    self.propagate_ancestor_deltas(parent_id, 0, 1);
+                    parent_id = new_dir;
+                } else {
+                    parent_id = next;
+                }
+            } else {
+                let new_dir = self.append_overlay_node(parent_id, part, 0, FLAG_DIR);
+                self.propagate_ancestor_deltas(parent_id, 0, 1);
+                parent_id = new_dir;
+            }
+        }
+
+        if let Some(existing) = self.find_direct_child_by_name(parent_id, file_name) {
+            let cur_flags = self.node_flags(existing);
+            if (cur_flags & FLAG_VIRTUAL) != 0 {
+                return false;
+            }
+            if (cur_flags & FLAG_DIR) != 0 {
+                // Directory replaced by a file at the same path.
+                self.mark_deleted(existing);
+            } else {
+                let old_size = self.node_size(existing);
+                let comparable_flags = cur_flags & !(FLAG_DIR | FLAG_DELETED | FLAG_VIRTUAL);
+                if old_size == allocated_bytes && comparable_flags == clean_flags {
+                    return false;
+                }
+                self.set_node_size(existing, allocated_bytes);
+                self.set_node_flags(existing, clean_flags);
+                let delta = allocated_bytes as i128 - old_size as i128;
+                self.propagate_ancestor_deltas(parent_id, delta, 0);
+                self.visible_cache = None;
+                return true;
+            }
+        }
+
+        let _ = self.append_overlay_node(parent_id, file_name, allocated_bytes, clean_flags);
+        self.propagate_ancestor_deltas(parent_id, allocated_bytes as i128, 1);
+        self.visible_cache = None;
+        true
+    }
+
+    /// Surgical O(depth) delete by absolute path. Delegates to `mark_deleted`.
+    pub fn delete_by_path(&mut self, abs_path: &[u8]) -> bool {
+        let Some(node_id) = self.find_node_by_path(abs_path) else {
+            return false;
+        };
+        self.mark_deleted(node_id)
+    }
+
+    /// Inserts or replaces a directory subtree by absolute path (e.g. moved-in directory).
+    pub fn insert_or_rescan_subtree_by_path(&mut self, abs_path: &[u8], sub: &ScanTree) -> bool {
+        let target = Self::normalize_abs_path(abs_path);
+        let Some(node_id) = self.ensure_dir_chain(target) else {
+            return false;
+        };
+        self.apply_rescan_subtree(node_id, sub)
+    }
+
+    /// Applies a coalesced batch of live filesystem events under a single write lock.
+    pub fn apply_live_events(&mut self, events: &[LivePathEvent]) -> LiveApplyStats {
+        let mut stats = LiveApplyStats::default();
+        for ev in events {
+            let changed = match ev {
+                LivePathEvent::Delete { path } => self.delete_by_path(path),
+                LivePathEvent::UpsertFile {
+                    path,
+                    allocated_bytes,
+                    flags,
+                } => self.upsert_file_by_path(path, *allocated_bytes, *flags),
+                LivePathEvent::ReplaceSubtree { path, subtree } => {
+                    self.insert_or_rescan_subtree_by_path(path, subtree)
+                }
+            };
+            if changed {
+                stats.mutated = true;
+                stats.events_applied += 1;
+            }
+        }
+        stats
+    }
 }
 
 #[cfg(test)]
@@ -1375,6 +1672,80 @@ mod tests {
         assert!(after.iter().any(|&id| tree.node_name(id) == b"added.bin"));
         assert!(tree.node(old_small).is_some());
         assert_eq!(tree.node_flags(old_small) & crate::node::FLAG_DELETED, crate::node::FLAG_DELETED);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn live_incremental_upsert_noop_delete_and_subtree() {
+        let base = std::env::temp_dir().join(format!("dd_live_tree_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let a_path = base.join("a.bin");
+        std::fs::write(&a_path, vec![1u8; 4096]).unwrap();
+
+        let root_bytes = base.to_string_lossy().as_bytes().to_vec();
+        let (arenas, _) = run_scan(
+            vec![root_bytes.clone()],
+            FxHashSet::default(),
+            2,
+            Arc::new(ProgressCounters::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mut tree = ScanTree::merge(arenas, 0);
+        let a_bytes = a_path.to_string_lossy().as_bytes().to_vec();
+        let a_id = tree.find_node_by_path(&a_bytes).unwrap();
+        let orig_size = tree.node_size(a_id);
+        let orig_appended = tree.appended_nodes.len();
+
+        // No-op update must allocate zero overlay nodes.
+        let orig_flags = tree.node_flags(a_id);
+        assert!(!tree.upsert_file_by_path(&a_bytes, orig_size, orig_flags));
+        assert_eq!(tree.appended_nodes.len(), orig_appended);
+
+        // Grow existing file in place and verify root roll-up.
+        assert!(tree.upsert_file_by_path(&a_bytes, orig_size + 8192, orig_flags));
+        assert_eq!(tree.node_size(a_id), orig_size + 8192);
+        assert_eq!(tree.node_size(1), orig_size + 8192);
+        assert_eq!(tree.appended_nodes.len(), orig_appended);
+
+        // Create nested file via live event batch.
+        let nested_path = base.join("sub/new.bin");
+        let nested_bytes = nested_path.to_string_lossy().as_bytes().to_vec();
+        let stats = tree.apply_live_events(&[LivePathEvent::UpsertFile {
+            path: nested_bytes.clone(),
+            allocated_bytes: 16_384,
+            flags: 0,
+        }]);
+        assert!(stats.mutated);
+        assert_eq!(stats.events_applied, 1);
+        assert_eq!(tree.node_size(1), orig_size + 8192 + 16_384);
+        assert!(tree.find_node_by_path(&nested_bytes).is_some());
+
+        // Delete original file and verify totals.
+        assert!(tree.delete_by_path(&a_bytes));
+        assert_eq!(tree.node_size(1), 16_384);
+        assert!(tree.find_node_by_path(&a_bytes).is_none());
+
+        // Replace / insert a populated subtree.
+        let moved = base.join("moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        std::fs::write(moved.join("m1.bin"), vec![5u8; 4096]).unwrap();
+        let moved_bytes = moved.to_string_lossy().as_bytes().to_vec();
+        let (m_arenas, _) = run_scan(
+            vec![moved_bytes.clone()],
+            FxHashSet::default(),
+            1,
+            Arc::new(ProgressCounters::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let m_tree = ScanTree::merge(m_arenas, 0);
+        let m_total = m_tree.node_size(1);
+        assert!(tree.insert_or_rescan_subtree_by_path(&moved_bytes, &m_tree));
+        assert_eq!(tree.node_size(1), 16_384 + m_total);
+        assert!(tree
+            .find_node_by_path(moved.join("m1.bin").to_string_lossy().as_bytes())
+            .is_some());
 
         let _ = std::fs::remove_dir_all(&base);
     }

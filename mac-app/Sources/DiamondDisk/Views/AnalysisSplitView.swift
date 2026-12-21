@@ -61,6 +61,30 @@ public struct AnalysisSplitView: View {
             toolbar
             Divider()
 
+            if tab.liveOverflowWarning {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text("High filesystem activity — click Rescan to resync")
+                        .font(.callout)
+                    Spacer()
+                    Button("Rescan") {
+                        tab.liveOverflowWarning = false
+                        tab.rescan(nodeId: tab.currentRootId)
+                    }
+                    .controlSize(.small)
+                    Button {
+                        tab.liveOverflowWarning = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.14))
+            }
+
             if tab.isVolumeEjected {
                 HStack(spacing: 8) {
                     Image(systemName: "eject.fill").foregroundStyle(.red)
@@ -121,6 +145,8 @@ public struct AnalysisSplitView: View {
         .onReceive(volumeMonitor.volumeDidDisappear) { mountPath in
             if let scanned = session.scannedMountPath, mountPath == scanned {
                 tab.isVolumeEjected = true
+                tab.stopLive()
+                tab.refreshLiveCapability()
             }
         }
         .onChange(of: session.progress.state) { state in
@@ -180,18 +206,17 @@ public struct AnalysisSplitView: View {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            Button(action: onHome) {
-                Image(systemName: "house")
-            }
-            .help("Home")
-
             Button(action: tab.goBack) { Image(systemName: "chevron.left") }
                 .disabled(tab.backStack.isEmpty)
                 .keyboardShortcut("[", modifiers: .command)
+                .help("Back (Cmd+[)")
+                .accessibilityLabel("Back")
 
             Button(action: tab.goForward) { Image(systemName: "chevron.right") }
                 .disabled(tab.forwardStack.isEmpty)
                 .keyboardShortcut("]", modifiers: .command)
+                .help("Forward (Cmd+])")
+                .accessibilityLabel("Forward")
 
             if session.isAdminScan {
                 Label("Administrator", systemImage: "lock.shield.fill")
@@ -247,7 +272,8 @@ public struct AnalysisSplitView: View {
                 prefs.showHiddenByDefault = tab.showHidden
                 tab.versionToken += 1
             } label: {
-                Image(systemName: tab.showHidden ? "eye.fill" : "eye.slash")
+                Image(systemName: FileBrowserChrome.hiddenSymbol)
+                    .foregroundStyle(tab.showHidden ? Color.primary : Color.secondary)
             }
             .help("Toggle Hidden Files (Cmd+Shift+.)")
             .keyboardShortcut(".", modifiers: [.command, .shift])
@@ -259,11 +285,28 @@ public struct AnalysisSplitView: View {
             .keyboardShortcut("f", modifiers: .command)
             .disabled(isScanning)
 
+            Button { tab.toggleLive() } label: {
+                Label("Live", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(tab.isLiveActive ? Color.green : Color.primary)
+            }
+            .help(
+                tab.liveSupported && !tab.isVolumeEjected
+                    ? (tab.isLiveActive ? "Stop live monitoring" : "Enable live OS-event monitoring")
+                    : (tab.liveUnsupportedReason ?? "Live monitoring unavailable for this target")
+            )
+            .disabled(!tab.liveSupported || tab.isVolumeEjected || isScanning)
+
             Button { tab.rescan(nodeId: tab.currentRootId) } label: {
                 if tab.isRescanning {
-                    ProgressView().controlSize(.small)
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text("Rescanning")
+                    }
+                    .font(.caption.weight(.medium))
                 } else {
-                    Image(systemName: "arrow.clockwise")
+                    Label("Rescan", systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.medium))
                 }
             }
             .help("Rescan Current Folder (Cmd+R)")

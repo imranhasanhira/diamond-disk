@@ -32,7 +32,7 @@ public let diamondDiskAppBundleIdentifier = "com.diamonddisk.app"
 }
 
 /// Verdict returned by symlink-safe hard/soft deletion safety stoppers.
-public enum SafetyVerdict: Equatable {
+public enum SafetyVerdict: Equatable, Sendable {
     case safe
     case softWarning(reason: String)
     case hardBlocked(reason: String)

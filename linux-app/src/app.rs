@@ -313,12 +313,17 @@ fn tab_bar(app: &mut DiamondApp, ui: &mut egui::Ui) {
                 }
             });
         }
-        if ui.button("+").clicked() {
+        if ui.button("+").on_hover_text("New Scan (Home)").clicked() {
             app.active = 0;
         }
         if let Some(idx) = close {
             app.close_tab(idx);
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("⚙").on_hover_text("Preferences").clicked() {
+                app.show_prefs = true;
+            }
+        });
     });
 }
 
@@ -457,24 +462,25 @@ fn volume_group(app: &mut DiamondApp, ui: &mut egui::Ui, title: &str, pred: impl
         let fs = app.volumes[i].rec.filesystem.clone();
         let used = app.volumes[i].rec.used_bytes;
         let total = app.volumes[i].rec.total_bytes.max(1);
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut app.volumes[i].selected, "");
-            let focused = app.focused.as_deref() == Some(path.as_str());
-            let resp = ui.selectable_label(focused, format!("{name}  {fs}"));
-            if resp.clicked() {
-                app.focused = Some(path.clone());
+        let selected = app.focused.as_deref() == Some(path.as_str());
+        let resp = ui.selectable_label(selected, format!("{name}  {fs}"));
+        if resp.clicked() {
+            app.focused = Some(path.clone());
+            for (j, v) in app.volumes.iter_mut().enumerate() {
+                v.selected = j == i;
             }
-            if resp.double_clicked() {
-                app.open_scan(vec![path.clone()], name.clone(), false);
-            }
-        });
+        }
+        if resp.double_clicked() {
+            app.open_scan(vec![path.clone()], name.clone(), false);
+        }
         let frac = used as f32 / total as f32;
         ui.add(egui::ProgressBar::new(frac).desired_width(ui.available_width()));
         ui.label(
             RichText::new(format!(
-                "Used {} · Free {}",
+                "Used {} · Free {} · {} total",
                 app.prefs.format_bytes(used),
-                app.prefs.format_bytes(app.volumes[i].rec.free_bytes)
+                app.prefs.format_bytes(app.volumes[i].rec.free_bytes),
+                app.prefs.format_bytes(app.volumes[i].rec.total_bytes)
             ))
             .small()
             .weak(),
@@ -499,7 +505,7 @@ fn circular_scan_button(ui: &mut egui::Ui, enabled: bool, admin: bool) -> bool {
     } else {
         Color32::from_rgb(34, 211, 238)
     };
-    painter.circle_stroke(center, 68.0, Stroke::new(4.0, ring));
+    painter.circle_stroke(center, 68.0, Stroke::new(4.0_f32, ring));
     painter.text(
         center + Vec2::new(0.0, -8.0),
         egui::Align2::CENTER_CENTER,
@@ -540,10 +546,7 @@ fn analysis(app: &mut DiamondApp, ctx: &egui::Context) {
 
 fn toolbar(app: &mut DiamondApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
-        if ui.button("Home").clicked() {
-            app.active = 0;
-        }
-        if ui.button("<").clicked() {
+        if ui.button("<").on_hover_text("Back / Up").clicked() {
             go_up(app);
         }
         ui.separator();
@@ -579,7 +582,9 @@ fn toolbar(app: &mut DiamondApp, ui: &mut egui::Ui) {
             if ui.button("Search").clicked() {
                 app.show_search = true;
             }
-            ui.checkbox(&mut app.prefs.show_hidden, "Hidden");
+            if hidden_toggle(ui, app.prefs.show_hidden).clicked() {
+                app.prefs.show_hidden = !app.prefs.show_hidden;
+            }
             if let Some(tab) = app.tabs.get(app.active - 1) {
                 let denied = tab.engine.denied();
                 if !denied.is_empty() {
@@ -691,7 +696,7 @@ fn viz_pane(app: &mut DiamondApp, ui: &mut egui::Ui) {
                     center + Vec2::new(-radius * CENTER_R as f32, -radius * CENTER_R as f32 / 3.0),
                     center + Vec2::new(radius * CENTER_R as f32, -radius * CENTER_R as f32 / 3.0),
                 ],
-                Stroke::new(1.0, Color32::GRAY),
+                Stroke::new(1.0_f32, Color32::GRAY),
             );
             painter.text(center + Vec2::new(0.0, -radius * 0.12), egui::Align2::CENTER_CENTER, "↑ Up", egui::FontId::proportional(12.0), Color32::WHITE);
             painter.text(
@@ -807,6 +812,9 @@ fn explorer_pane(app: &mut DiamondApp, ui: &mut egui::Ui) {
                     tab.generation += 1;
                 }
                 resp.on_hover_text(&item.name);
+                if item.is_hidden() {
+                    hidden_mark(ui);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(app.prefs.format_bytes(item.size));
                     let _ = crate::layout::size_column_label(binary);
@@ -898,6 +906,30 @@ fn trash_drawer(app: &mut DiamondApp, ui: &mut egui::Ui) {
             }
         });
     }
+}
+
+fn hidden_toggle(ui: &mut egui::Ui, showing: bool) -> egui::Response {
+    let resp = ui.add(egui::Button::new("").min_size(Vec2::splat(22.0)));
+    paint_hidden_eye(ui, resp.rect, if showing { ui.visuals().text_color() } else { ui.visuals().weak_text_color() });
+    resp.on_hover_text(if showing { "Hide hidden files" } else { "Show hidden files" })
+}
+
+fn hidden_mark(ui: &mut egui::Ui) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::hover());
+    let mark = Rect::from_center_size(rect.center() - Vec2::new(0.0, 3.0), Vec2::splat(11.0));
+    paint_hidden_eye(ui, mark, ui.visuals().weak_text_color());
+    resp.on_hover_text("Hidden");
+}
+
+fn paint_hidden_eye(ui: &egui::Ui, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let stroke = Stroke::new(1.2_f32, color);
+    ui.painter().circle_stroke(c, rect.width() * 0.28, stroke);
+    ui.painter().circle_filled(c, rect.width() * 0.10, color);
+    ui.painter().line_segment(
+        [rect.left_top() + Vec2::new(2.0, 2.0), rect.right_bottom() - Vec2::new(2.0, 2.0)],
+        stroke,
+    );
 }
 
 fn prefs_window(app: &mut DiamondApp, ctx: &egui::Context) {

@@ -39,13 +39,21 @@ public struct FileIconGridView: View {
                             .aspectRatio(contentMode: .fit)
                             .frame(width: 48, height: 48)
                             .opacity(item.isHidden ? 0.65 : 1.0)
-                        Text(item.name)
-                            .font(.caption)
-                            .lineLimit(truncationMode == .scrollName ? 1 : 2)
-                            .truncationMode(truncationMode == .tail ? .tail : .middle)
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(item.isPermDenied ? .orange : .primary)
-                            .help(item.name)
+                        HStack(alignment: .top, spacing: 2) {
+                            Text(item.name)
+                                .font(.caption)
+                                .lineLimit(truncationMode == .scrollName ? 1 : 2)
+                                .truncationMode(truncationMode == .tail ? .tail : .middle)
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(item.isPermDenied ? .orange : .primary)
+                                .help(item.name)
+                            if item.isHidden {
+                                Image(systemName: FileBrowserChrome.hiddenSymbol)
+                                    .font(.system(size: 8))
+                                    .foregroundStyle(.secondary)
+                                    .help("Hidden")
+                            }
+                        }
                         Text(ByteFormatterHelper.format(item.sizeBytes, mode: sizeUnitMode))
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)

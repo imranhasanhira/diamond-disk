@@ -39,7 +39,7 @@ jobs:
     needs: meta
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -84,7 +84,7 @@ jobs:
           cp -R build/DiamondDisk.app dist/dmg/
           ln -s /Applications dist/dmg/Applications
           hdiutil create -volname DiamondDisk -srcfolder dist/dmg -ov -format UDZO dist/DiamondDisk-macOS-universal.dmg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: dist/DiamondDisk-macOS-universal.dmg
@@ -93,9 +93,9 @@ jobs:
     needs: meta
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "8.0.x"
       - name: Stamp and publish
@@ -106,12 +106,13 @@ jobs:
         run: |
           cargo build --manifest-path scanner-core/Cargo.toml --release
           python3 - <<PY
+          import re
           from pathlib import Path
           p = Path("windows-app/DiamondDisk/DiamondDisk.csproj")
           t = p.read_text()
-          t = t.replace("<Version>0.1.0</Version>", "<Version>${{ needs.meta.outputs.version }}</Version>")
-          t = t.replace("<AssemblyVersion>0.1.0.0</AssemblyVersion>", "<AssemblyVersion>${{ needs.meta.outputs.msbuild }}.0</AssemblyVersion>")
-          t = t.replace("<FileVersion>0.1.0.0</FileVersion>", "<FileVersion>${{ needs.meta.outputs.msbuild }}.0</FileVersion>")
+          t = re.sub(r"<Version>[^<]+</Version>", "<Version>${{ needs.meta.outputs.version }}</Version>", t)
+          t = re.sub(r"<AssemblyVersion>[^<]+</AssemblyVersion>", "<AssemblyVersion>${{ needs.meta.outputs.msbuild }}.0</AssemblyVersion>", t)
+          t = re.sub(r"<FileVersion>[^<]+</FileVersion>", "<FileVersion>${{ needs.meta.outputs.msbuild }}.0</FileVersion>", t)
           p.write_text(t)
           PY
           dotnet publish windows-app/DiamondDisk/DiamondDisk.csproj -c Release -r win-x64 --self-contained false -p:Platform=x64 -p:WindowsAppSDKSelfContained=false -o dist/win-fd
@@ -125,7 +126,7 @@ jobs:
           mkdir -p dist
           powershell Compress-Archive -Path dist/win-fd/* -DestinationPath dist/DiamondDisk-win-x64-framework-dependent.zip
           powershell Compress-Archive -Path dist/win-sc/* -DestinationPath dist/DiamondDisk-win-x64-self-contained.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
@@ -136,7 +137,7 @@ jobs:
     needs: meta
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: GUI libraries
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev pkg-config
@@ -144,7 +145,7 @@ jobs:
         run: |
           cargo build --release --manifest-path linux-app/Cargo.toml
           APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/package-linux.sh "${{ needs.meta.outputs.version }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: |
@@ -156,13 +157,13 @@ jobs:
     needs: [meta, build-macos, build-windows, build-linux]
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
       - name: Checksums
         run: (cd dist && sha256sum * > SHA256SUMS.txt)
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           generate_release_notes: true

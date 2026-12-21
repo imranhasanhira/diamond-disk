@@ -15,39 +15,39 @@ public enum HomeSelectionState {
         }
     }
 
-    public static func chosenVolumes(
+    public static func resolvedSelectionID(
         volumes: [VolumeBrief],
-        selectedIDs: Set<String>,
-        focusedID: String?
-    ) -> [VolumeBrief] {
-        let selected = volumes.filter { selectedIDs.contains($0.id) }
-        if !selected.isEmpty { return selected }
-        if let focusedID, let focused = volumes.first(where: { $0.id == focusedID }) {
-            return [focused]
+        currentID: String?
+    ) -> String? {
+        if let currentID, volumes.contains(where: { $0.id == currentID }) {
+            return currentID
         }
-        return []
+        return volumes.first?.id
     }
 
-    public static func scanEnabled(selectedIDs: Set<String>, focusedID: String?) -> Bool {
-        !selectedIDs.isEmpty || focusedID != nil
+    public static func chosenVolume(
+        volumes: [VolumeBrief],
+        selectedID: String?
+    ) -> VolumeBrief? {
+        guard let selectedID else { return nil }
+        return volumes.first(where: { $0.id == selectedID })
+    }
+
+    public static func scanEnabled(selectedVolume: VolumeBrief?) -> Bool {
+        selectedVolume != nil
     }
 
     public static func title(hasTarget: Bool) -> String {
         hasTarget ? "Ready to Scan" : "Select a Drive or Folder"
     }
 
-    public static func targetLabel(chosen: [VolumeBrief]) -> String {
-        switch chosen.count {
-        case 0: return ""
-        case 1: return chosen[0].name
-        default: return "\(chosen.count) Drives Selected"
-        }
+    public static func targetLabel(chosen: VolumeBrief?) -> String {
+        chosen?.name ?? ""
     }
 
-    public static func usedSubtitle(chosen: [VolumeBrief], formatBytes: (UInt64) -> String) -> String {
-        guard !chosen.isEmpty else { return "" }
-        let used = chosen.reduce(UInt64(0)) { $0 + $1.usedBytes }
-        return "\(formatBytes(used)) used"
+    public static func usedSubtitle(chosen: VolumeBrief?, formatBytes: (UInt64) -> String) -> String {
+        guard let chosen else { return "" }
+        return "\(formatBytes(chosen.usedBytes)) used"
     }
 }
 
@@ -152,19 +152,17 @@ public struct HomeView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            HStack(spacing: 0) {
-                leftPanel
-                Rectangle()
-                    .fill(Color(nsColor: .separatorColor))
-                    .frame(width: 1)
-                rightPanel
-            }
+        HStack(spacing: 0) {
+            leftPanel
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(width: 1)
+            rightPanel
         }
         .frame(minWidth: 860, minHeight: 600)
         .background(keyboardBridge)
+        .onAppear { syncSelectedVolume() }
+        .onChange(of: volumeMonitor.volumes) { _ in syncSelectedVolume() }
         .alert("Full Disk Access Recommended", isPresented: $showTCCAlert) {
             Button("Open Settings") { permissionManager.openFullDiskAccessSettings() }
             Button("Scan Anyway") {
@@ -177,9 +175,9 @@ public struct HomeView: View {
         }
     }
 
-    private var header: some View {
+    private var leftHeaderRow: some View {
         HStack(spacing: 10) {
-            DiamondDiskBrandMark(size: 24)
+            DiamondDiskBrandMark(size: 22)
             Text("DiamondDisk")
                 .font(.headline)
             Spacer()
@@ -191,9 +189,9 @@ public struct HomeView: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(permissionManager.hasFullDiskAccess ? Color.green : Color.orange)
-                        .frame(width: 8, height: 8)
+                    Image(systemName: permissionManager.hasFullDiskAccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(permissionManager.hasFullDiskAccess ? Color.green : Color.orange)
                     Text(permissionManager.hasFullDiskAccess ? "Full Disk Access" : "Limited Access")
                         .font(.caption.weight(.medium))
                 }
@@ -202,60 +200,160 @@ public struct HomeView: View {
                 .background(Capsule().fill(.quaternary))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(permissionManager.hasFullDiskAccess ? "Full Disk Access enabled" : "Grant Full Disk Access")
-
-            Button {
-                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-            } label: {
-                Image(systemName: "gearshape")
-            }
-            .help("Preferences")
-            .accessibilityLabel("Preferences")
+            .accessibilityLabel(permissionManager.hasFullDiskAccess ? "Full Disk Access granted" : "Grant Full Disk Access")
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.vertical, 10)
     }
 
     private var leftPanel: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                volumeSection(.internalDisk)
-                volumeSection(.externalRemovable)
-                volumeSection(.network)
+        VStack(spacing: 0) {
+            leftHeaderRow
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    volumeSection(.internalDisk)
+                    volumeSection(.externalRemovable)
+                    volumeSection(.network)
 
-                VStack(spacing: 10) {
-                    Image(systemName: "folder.badge.plus")
-                        .font(.system(size: 26))
-                        .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
-                    Text("Drop folders or libraries here to scan")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    Button("Choose Folder(s)...") {
-                        openFolderPicker()
+                    recentScansSection
+
+                    VStack(spacing: 10) {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 26))
+                            .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
+                        Text("Drop folders or libraries here to scan")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Button("Choose Folder(s)...") {
+                            openFolderPicker()
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 26)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12)
+                            .strokeBorder(
+                                isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.35),
+                                style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])
+                            )
+                            .background(RoundedRectangle(cornerRadius: 12).fill(isDropTargeted ? Color.accentColor.opacity(0.08) : Color.clear))
+                    )
+                    .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                        handleDrop(providers)
                     }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(
-                            isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.35),
-                            style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])
-                        )
-                        .background(RoundedRectangle(cornerRadius: 12).fill(isDropTargeted ? Color.accentColor.opacity(0.08) : Color.clear))
-                )
-                .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-                    handleDrop(providers)
-                }
+                .padding(18)
             }
-            .padding(18)
         }
         .frame(maxWidth: .infinity)
     }
 
+    @ViewBuilder
+    private var recentScansSection: some View {
+        let items = tabManager.recentScans.items
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("RECENT SCANS")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(items) { item in
+                            recentScanCard(item)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    private func recentScanCard(_ item: RecentScanItem) -> some View {
+        let status = RecentScansStore.status(for: item, mountedVolumes: volumeMonitor.volumes)
+        let isConnected = status.isConnected
+        let iconName: String = {
+            if item.kind == .folder { return "folder.fill" }
+            if case .connectedVolume(let vol) = status {
+                return vol.group == .internalDisk ? "internaldrive.fill" : "externaldrive.fill"
+            }
+            return "externaldrive"
+        }()
+
+        return Button {
+            openRecentItem(item, status: status)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: iconName)
+                    .font(.system(size: 16))
+                    .foregroundStyle(isConnected ? Color.accentColor : Color.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.displayName)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(isConnected ? Color.primary : Color.secondary)
+                    HStack(spacing: 4) {
+                        if item.lastUsedBytes > 0 {
+                            Text(prefs.formatBytes(item.lastUsedBytes))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Text("·")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                        Text(status.label)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(isConnected ? Color.green : Color.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: 210, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(isConnected ? 1.0 : 0.55))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.secondary.opacity(isConnected ? 0.25 : 0.14), lineWidth: 1)
+            )
+            .opacity(isConnected ? 1.0 : 0.58)
+        }
+        .buttonStyle(.plain)
+        .disabled(!isConnected)
+        .help(isConnected ? "Open \(item.displayName)" : "Drive or folder is not currently connected")
+        .contextMenu {
+            Button("Remove from Recents") {
+                tabManager.recentScans.remove(id: item.id)
+            }
+            Button("Clear All Recents", role: .destructive) {
+                tabManager.recentScans.clear()
+            }
+        }
+    }
+
+    private func openRecentItem(_ item: RecentScanItem, status: RecentScanStatus) {
+        let resolvedVol: DiskVolume?
+        if case .connectedVolume(let v) = status { resolvedVol = v } else { resolvedVol = nil }
+        if let existingId = tabManager.existingTabID(for: item, resolvedVolume: resolvedVol) {
+            tabManager.select(existingId)
+            return
+        }
+        switch status {
+        case .connectedVolume(let vol):
+            startScan(paths: [vol.mountPath], displayName: vol.name, threads: resolveThreads(for: vol), isAdmin: item.isAdmin, mountPath: vol.mountPath)
+        case .connectedFolder:
+            startScan(paths: item.paths, displayName: item.displayName, threads: resolveThreads(for: nil), isAdmin: item.isAdmin, mountPath: nil)
+        case .disconnected:
+            break
+        }
+    }
+
     private var rightPanel: some View {
-        let chosen = chosenVolumeBriefs
-        let enabled = hasScanTarget
+        let chosen = chosenVolumeBrief
+        let enabled = chosen != nil
         return VStack(spacing: 0) {
             Spacer(minLength: 16)
             VStack(spacing: 18) {
@@ -264,7 +362,7 @@ public struct HomeView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .textCase(.uppercase)
-                    if !chosen.isEmpty {
+                    if let chosen {
                         Text(HomeSelectionState.targetLabel(chosen: chosen))
                             .font(.title3.weight(.semibold))
                             .multilineTextAlignment(.center)
@@ -315,20 +413,8 @@ public struct HomeView: View {
     }
 
     private func volumeCard(_ vol: DiskVolume) -> some View {
-        let isSelected = tabManager.selectedVolumeIDs.contains(vol.id)
-        let isFocused = tabManager.focusedVolumeID == vol.id
+        let isSelected = tabManager.selectedVolumeID == vol.id
         return HStack(spacing: 12) {
-            Toggle("", isOn: Binding(
-                get: { isSelected },
-                set: { checked in
-                    if checked { tabManager.selectedVolumeIDs.insert(vol.id) }
-                    else { tabManager.selectedVolumeIDs.remove(vol.id) }
-                }
-            ))
-            .toggleStyle(.checkbox)
-            .labelsHidden()
-            .accessibilityLabel("Select \(vol.name)")
-
             Image(nsImage: vol.icon)
                 .resizable()
                 .frame(width: 34, height: 34)
@@ -375,15 +461,20 @@ public struct HomeView: View {
                 .accessibilityLabel("Capacity bar for \(vol.name)")
                 .accessibilityValue("\(prefs.formatBytes(vol.usedBytes)) used of \(prefs.formatBytes(vol.totalBytes))")
 
-                HStack(spacing: 10) {
-                    Text("Used \(prefs.formatBytes(vol.usedBytes))")
-                    if vol.purgeableBytes > 0 {
-                        Text("· Purgeable \(prefs.formatBytes(vol.purgeableBytes))")
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Text("Used \(prefs.formatBytes(vol.usedBytes))")
+                        if vol.purgeableBytes > 0 {
+                            Text("· Purgeable \(prefs.formatBytes(vol.purgeableBytes))")
+                        }
+                        Text("· Free \(prefs.formatBytes(vol.freeBytes))")
                     }
-                    Text("· Free \(prefs.formatBytes(vol.freeBytes))")
-                    Spacer()
-                    Text("\(prefs.formatBytes(vol.usedBytes)) / \(prefs.formatBytes(vol.totalBytes))")
+                    .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text("\(prefs.formatBytes(vol.totalBytes)) total")
                         .font(.caption.monospacedDigit())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -392,19 +483,19 @@ public struct HomeView: View {
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 10)
-                .fill(isFocused ? Color.accentColor.opacity(0.14) : (isSelected ? Color.accentColor.opacity(0.06) : Color(nsColor: .controlBackgroundColor)))
+                .fill(isSelected ? Color.accentColor.opacity(0.14) : Color(nsColor: .controlBackgroundColor))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(isFocused ? Color.accentColor : (isSelected ? Color.accentColor.opacity(0.45) : Color.secondary.opacity(0.18)), lineWidth: isFocused ? 2 : 1)
+                .strokeBorder(isSelected ? Color.accentColor : Color.secondary.opacity(0.18), lineWidth: isSelected ? 2 : 1)
         )
         .contentShape(Rectangle())
-        .onTapGesture { tabManager.focusedVolumeID = vol.id }
+        .onTapGesture { tabManager.selectedVolumeID = vol.id }
         .simultaneousGesture(TapGesture(count: 2).onEnded {
-            tabManager.focusedVolumeID = vol.id
+            tabManager.selectedVolumeID = vol.id
             scanSingle(vol)
         })
-        .accessibilityAddTraits(isFocused ? .isSelected : [])
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func resolveThreads(for volume: DiskVolume?) -> UInt8 {
@@ -414,20 +505,22 @@ public struct HomeView: View {
         return volume?.mediaKind.recommendedThreads ?? 0
     }
 
-    private var hasScanTarget: Bool {
-        HomeSelectionState.scanEnabled(
-            selectedIDs: tabManager.selectedVolumeIDs,
-            focusedID: tabManager.focusedVolumeID
-        )
-    }
-
-    private var chosenVolumeBriefs: [HomeSelectionState.VolumeBrief] {
-        HomeSelectionState.chosenVolumes(
+    private var chosenVolumeBrief: HomeSelectionState.VolumeBrief? {
+        HomeSelectionState.chosenVolume(
             volumes: volumeMonitor.volumes.map {
                 HomeSelectionState.VolumeBrief(id: $0.id, name: $0.name, usedBytes: $0.usedBytes)
             },
-            selectedIDs: tabManager.selectedVolumeIDs,
-            focusedID: tabManager.focusedVolumeID
+            selectedID: tabManager.selectedVolumeID
+        )
+    }
+
+    private func syncSelectedVolume() {
+        let briefs = volumeMonitor.volumes.map {
+            HomeSelectionState.VolumeBrief(id: $0.id, name: $0.name, usedBytes: $0.usedBytes)
+        }
+        tabManager.selectedVolumeID = HomeSelectionState.resolvedSelectionID(
+            volumes: briefs,
+            currentID: tabManager.selectedVolumeID
         )
     }
 
@@ -446,39 +539,26 @@ public struct HomeView: View {
         )
     }
 
-    /// Up/Down move focus, Space toggles the focused checkbox, Return scans checked (else focused) drives.
+    /// Up/Down move selection; Return scans the selected drive.
     private var keyboardBridge: some View {
         Group {
-            Button("") { moveFocus(-1) }.keyboardShortcut(.upArrow, modifiers: [])
-            Button("") { moveFocus(1) }.keyboardShortcut(.downArrow, modifiers: [])
-            Button("") {
-                if let f = tabManager.focusedVolumeID {
-                    if tabManager.selectedVolumeIDs.contains(f) { tabManager.selectedVolumeIDs.remove(f) }
-                    else { tabManager.selectedVolumeIDs.insert(f) }
-                }
-            }.keyboardShortcut(.space, modifiers: [])
+            Button("") { moveSelection(-1) }.keyboardShortcut(.upArrow, modifiers: [])
+            Button("") { moveSelection(1) }.keyboardShortcut(.downArrow, modifiers: [])
         }
         .hidden()
     }
 
-    private func moveFocus(_ delta: Int) {
+    private func moveSelection(_ delta: Int) {
         let ids = volumeMonitor.volumes.map(\.id)
         guard !ids.isEmpty else { return }
-        let cur = tabManager.focusedVolumeID.flatMap { ids.firstIndex(of: $0) } ?? (delta > 0 ? -1 : ids.count)
-        tabManager.focusedVolumeID = ids[max(0, min(ids.count - 1, cur + delta))]
+        let cur = tabManager.selectedVolumeID.flatMap { ids.firstIndex(of: $0) } ?? (delta > 0 ? -1 : ids.count)
+        tabManager.selectedVolumeID = ids[max(0, min(ids.count - 1, cur + delta))]
     }
 
     private func triggerSelectedScan(isAdmin: Bool) {
-        var chosen = volumeMonitor.volumes.filter { tabManager.selectedVolumeIDs.contains($0.id) }
-        if chosen.isEmpty, let f = tabManager.focusedVolumeID, let v = volumeMonitor.volumes.first(where: { $0.id == f }) {
-            chosen = [v]
-        }
-        guard !chosen.isEmpty else { return }
-        let paths = chosen.map(\.mountPath)
-        let label = chosen.count == 1 ? chosen[0].name : "\(chosen.count) Disks"
-        let threads = resolveThreads(for: chosen.first)
-        let singleMount = chosen.count == 1 ? chosen[0].mountPath : nil
-        startScan(paths: paths, displayName: label, threads: threads, isAdmin: isAdmin, mountPath: singleMount)
+        guard let id = tabManager.selectedVolumeID,
+              let vol = volumeMonitor.volumes.first(where: { $0.id == id }) else { return }
+        startScan(paths: [vol.mountPath], displayName: vol.name, threads: resolveThreads(for: vol), isAdmin: isAdmin, mountPath: vol.mountPath)
     }
 
     private func openFolderPicker() {
