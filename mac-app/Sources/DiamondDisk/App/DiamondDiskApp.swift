@@ -128,33 +128,67 @@ struct WindowRootView: View {
     @ObservedObject var prefs: AppPreferences
     @ObservedObject var adminClient: AdminHelperClient
     @ObservedObject var tabManager: WorkspaceTabManager
+    @StateObject private var care = CareStore.shared
 
     @State private var showOnboarding = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            WorkspaceTabBar(manager: tabManager)
-            Group {
-                if let tab = tabManager.selectedScanTab {
-                    ScanTabHost(
-                        tab: tab,
-                        volumeMonitor: volumeMonitor,
-                        permissionManager: permissionManager,
-                        prefs: prefs,
-                        onHome: { tabManager.switchToHome() },
-                        onRescanAsAdmin: { rescanSelectedAsAdmin(tab) },
-                        onCancelScan: { tabManager.closeTab(id: tab.id) }
-                    )
-                } else {
-                    HomeView(
-                        volumeMonitor: volumeMonitor,
-                        tabManager: tabManager,
-                        permissionManager: permissionManager,
-                        prefs: prefs,
-                        onShowOnboarding: { showOnboarding = true }
-                    )
+        ZStack(alignment: .bottomTrailing) {
+            AmbientBackgroundView(style: AmbientBackgroundStyle(rawValue: prefs.ambientBackgroundStyleRaw) ?? .mist)
+            HStack(spacing: 0) {
+                AppSidebarView(
+                    care: care,
+                    volumeMonitor: volumeMonitor,
+                    prefs: prefs,
+                    onSelectSection: { section in
+                        care.activeScreen = section
+                        if section == .volumes {
+                            tabManager.switchToHome()
+                        }
+                    },
+                    onOpenVolume: { vol in
+                        if let existing = tabManager.tabs.first(where: {
+                            if case .scan(let s) = $0.kind { return s.session.scannedMountPath == vol.mountPath }
+                            return false
+                        }) {
+                            tabManager.select(existing.id)
+                            care.activeScreen = .volumes
+                        } else {
+                            care.activeScreen = .volumes
+                            tabManager.switchToHome()
+                        }
+                    }
+                )
+                VStack(spacing: 0) {
+                    WorkspaceTabBar(manager: tabManager)
+                    Group {
+                        if care.activeScreen == .volumes {
+                            if let tab = tabManager.selectedScanTab {
+                                ScanTabHost(
+                                    tab: tab,
+                                    volumeMonitor: volumeMonitor,
+                                    permissionManager: permissionManager,
+                                    prefs: prefs,
+                                    onHome: { tabManager.switchToHome() },
+                                    onRescanAsAdmin: { rescanSelectedAsAdmin(tab) },
+                                    onCancelScan: { tabManager.closeTab(id: tab.id) }
+                                )
+                            } else {
+                                HomeView(
+                                    volumeMonitor: volumeMonitor,
+                                    tabManager: tabManager,
+                                    permissionManager: permissionManager,
+                                    prefs: prefs,
+                                    onShowOnboarding: { showOnboarding = true }
+                                )
+                            }
+                        } else {
+                            careScreen
+                        }
+                    }
                 }
             }
+            ToastOverlayView(care: care)
         }
         .background(tabShortcutBridge)
         .onAppear {
@@ -188,12 +222,55 @@ struct WindowRootView: View {
         }
     }
 
+    @ViewBuilder
+    private var careScreen: some View {
+        switch care.activeScreen {
+        case .volumes:
+            EmptyView()
+        case .spaceMap:
+            SpaceMapScreen(care: care, prefs: prefs, volumeMonitor: volumeMonitor) { target in
+                tabManager.coveringScanEngine(forPath: target)
+            }
+        case .smartScan:
+            SmartScanView(care: care, prefs: prefs, volumeMonitor: volumeMonitor) { care.activeScreen = $0 }
+        case .cleanup:
+            CleanupView(care: care, prefs: prefs, permissionManager: permissionManager, volumeMonitor: volumeMonitor)
+        case .largeFiles:
+            LargeFilesView(care: care, prefs: prefs, volumeMonitor: volumeMonitor) {
+                tabManager.coveringScanEngine(forPath: nil)
+            }
+        case .duplicates:
+            DuplicatesView(care: care, prefs: prefs, volumeMonitor: volumeMonitor)
+        case .advisor:
+            AdvisorView(care: care) { care.activeScreen = $0 }
+        case .speed:
+            SpeedView(care: care)
+        case .apps:
+            AppsView(care: care, prefs: prefs, volumeMonitor: volumeMonitor)
+        case .protection:
+            ProtectionView(care: care)
+        case .feedback:
+            FeedbackView(care: care)
+        case .support:
+            SupportView()
+        }
+    }
+
     private var tabShortcutBridge: some View {
         Group {
             ForEach(1...9, id: \.self) { idx in
-                Button("") { tabManager.selectTab(atIndex: idx - 1) }
-                    .keyboardShortcut(KeyEquivalent(Character("\(idx)")), modifiers: .command)
+                Button("") {
+                    care.activeScreen = .volumes
+                    tabManager.selectTab(atIndex: idx - 1)
+                }
+                .keyboardShortcut(KeyEquivalent(Character("\(idx)")), modifiers: .command)
             }
+            Button("") {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    care.sidebarCollapsed.toggle()
+                }
+            }
+            .keyboardShortcut("s", modifiers: [.command, .option])
         }
         .hidden()
     }

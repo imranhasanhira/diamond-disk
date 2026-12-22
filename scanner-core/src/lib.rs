@@ -2,11 +2,20 @@
 
 #[cfg(target_os = "macos")]
 pub mod bulk;
+pub mod care_ffi;
+pub mod care_task;
+pub mod cleaner;
+pub mod duplicates;
+pub mod env;
 #[cfg(target_os = "macos")]
 pub mod fallback;
+pub mod fast_walk;
 #[cfg(target_os = "macos")]
 pub mod fd;
 pub mod ffi;
+pub mod hash;
+pub mod json;
+pub mod large_files;
 #[cfg(target_os = "macos")]
 pub mod mounts;
 pub mod names;
@@ -17,6 +26,8 @@ pub mod preview;
 pub mod progress;
 pub mod search;
 pub mod snapshot;
+pub mod space_summary;
+pub mod system;
 pub mod tree;
 pub mod watcher;
 

@@ -99,6 +99,10 @@ impl ScanHandle {
             thread::sleep(std::time::Duration::from_millis(2));
         }
     }
+
+    pub(crate) fn tree_arc(&self) -> Arc<RwLock<Option<ScanTree>>> {
+        Arc::clone(&self.tree)
+    }
 }
 
 unsafe fn copy_c_paths(ptr: *const *const std::os::raw::c_char, count: usize) -> Vec<Vec<u8>> {

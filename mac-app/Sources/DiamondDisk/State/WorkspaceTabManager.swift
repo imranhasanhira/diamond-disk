@@ -522,6 +522,31 @@ public final class WorkspaceTabManager: ObservableObject {
         closeTab(id: selectedTabId)
     }
 
+    /// Returns a completed scan engine whose targets match `forPath` (exact root match for Space Map,
+    /// or covering `/` or home directory when `forPath == nil` for Large Files).
+    public func coveringScanEngine(forPath target: String? = nil) -> ScannerEngineProtocol? {
+        let home = NSHomeDirectory()
+        for tab in scanTabs {
+            guard tab.session.progress.state == .done,
+                  tab.skippedProtectedFolders.isEmpty,
+                  tab.targets.count == 1 else { continue }
+            let scanned = tab.targets[0].hasSuffix("/") && tab.targets[0] != "/"
+                ? String(tab.targets[0].dropLast())
+                : tab.targets[0]
+            if let wantedRaw = target {
+                let wanted = wantedRaw.hasSuffix("/") && wantedRaw != "/"
+                    ? String(wantedRaw.dropLast())
+                    : wantedRaw
+                if scanned == wanted {
+                    return tab.engine
+                }
+            } else if scanned == "/" || scanned == home {
+                return tab.engine
+            }
+        }
+        return nil
+    }
+
     /// Tears down every scan tab (app termination).
     public func teardownAll() {
         for t in scanTabs { t.teardown() }

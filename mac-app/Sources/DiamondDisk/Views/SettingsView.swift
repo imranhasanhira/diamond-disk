@@ -52,6 +52,10 @@ public struct SettingsView: View {
                 }
             }
             .pickerStyle(.radioGroup)
+
+            Toggle("Confirm before cleaning or moving to Trash", isOn: $prefs.confirmBeforeClean)
+
+            Stepper("Large file threshold: \(prefs.largeFileMinMb) MB", value: $prefs.largeFileMinMb, in: 10...100_000, step: 50)
         }
         .padding()
     }
@@ -161,6 +165,12 @@ public struct SettingsView: View {
                 }
             }
             .pickerStyle(.radioGroup)
+
+            Picker("Ambient Surface:", selection: $prefs.ambientBackgroundStyleRaw) {
+                ForEach(AmbientBackgroundStyle.allCases) { style in
+                    Text(style.rawValue).tag(style.rawValue)
+                }
+            }
         }
         .padding()
     }

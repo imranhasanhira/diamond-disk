@@ -47,7 +47,7 @@ checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "scanner_core"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-epoch",

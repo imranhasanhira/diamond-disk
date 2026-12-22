@@ -20,7 +20,15 @@ size_t scanner_malloc_zone_pressure_relief(void);
 """
 
 [export]
-include = ["ScanConfig", "FileNode", "ScanProgress", "RescanProgress", "NodeSummary", "ScanHandle", "LivePreviewNode", "VolumeInfoC", "InspectorMeta"]
+include = ["ScanConfig", "FileNode", "ScanProgress", "RescanProgress", "NodeSummary", "ScanHandle", "LivePreviewNode", "VolumeInfoC", "InspectorMeta", "CareTaskHandle", "CareProgress"]
+exclude = [
+    "CFDataRef", "CFTypeRef", "CFIndex", "CFTypeID", "CFStringRef", "CFDictionaryRef", "CFArrayRef",
+    "CFDataCreate", "CFPropertyListCreateWithData", "CFGetTypeID", "CFDictionaryGetTypeID",
+    "CFStringGetTypeID", "CFBooleanGetTypeID", "CFArrayGetTypeID", "CFBooleanGetValue",
+    "CFStringCreateWithCString", "CFDictionaryGetValue", "CFStringGetLength",
+    "CFStringGetMaximumSizeForEncoding", "CFStringGetCString", "CFArrayGetCount",
+    "CFArrayGetValueAtIndex", "CFRelease",
+]
 
 [parse]
 parse_deps = false

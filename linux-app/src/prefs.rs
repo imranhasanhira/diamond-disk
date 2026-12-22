@@ -3,6 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Prefs {
     pub size_binary: bool,
     pub show_hidden: bool,
@@ -11,6 +12,9 @@ pub struct Prefs {
     pub thread_override: u8,
     pub palette: String,
     pub theme: String,
+    pub background_style: String,
+    pub large_file_min_mb: u64,
+    pub confirm_before_clean: bool,
     pub visualization: String,
     pub pane_layout: String,
     pub browser: String,
@@ -27,6 +31,9 @@ impl Default for Prefs {
             thread_override: 0,
             palette: "Vibrant".into(),
             theme: "System".into(),
+            background_style: "Mist".into(),
+            large_file_min_mb: 500,
+            confirm_before_clean: true,
             visualization: "Sunburst".into(),
             pane_layout: "Split".into(),
             browser: "Tree".into(),

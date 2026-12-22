@@ -95,6 +95,8 @@ public protocol ScannerEngineProtocol: AnyObject {
     @discardableResult func startLiveWatch() -> Bool
     func stopLiveWatch()
     func pollLiveStatus() -> LiveWatchSnapshot
+    /// Runs `body` synchronously with the underlying native `ScanHandle` (or `nil`) held under lock.
+    func withNativeHandle<R>(_ body: (OpaquePointer?) -> R) -> R
     /// Idempotent: cancels any running scan and frees the native arena immediately.
     func close()
 }
@@ -106,6 +108,7 @@ public extension ScannerEngineProtocol {
     @discardableResult func startLiveWatch() -> Bool { false }
     func stopLiveWatch() {}
     func pollLiveStatus() -> LiveWatchSnapshot { LiveWatchSnapshot() }
+    func withNativeHandle<R>(_ body: (OpaquePointer?) -> R) -> R { body(nil) }
     func close() {}
 }
 
@@ -212,6 +215,12 @@ public final class RustScannerEngine: ScannerEngineProtocol {
             previewNodes.deallocate()
             previewNames.deallocate()
         }
+    }
+
+    public func withNativeHandle<R>(_ body: (OpaquePointer?) -> R) -> R {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(handle)
     }
 
     /// Idempotent teardown: cancels, joins, frees the Rust arena and nils the handle.

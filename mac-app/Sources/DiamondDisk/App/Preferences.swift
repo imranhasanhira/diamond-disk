@@ -57,11 +57,20 @@ public enum AnalysisViewMode: String, CaseIterable, Identifiable {
     }
 }
 
+public enum AmbientBackgroundStyle: String, CaseIterable, Identifiable {
+    case mist = "Mist"
+    case grid = "Grid"
+    case dots = "Dots"
+    case grain = "Grain"
+    public var id: String { rawValue }
+}
+
 public enum VisualizationKind: String, CaseIterable, Identifiable {
     case sunburst = "Sunburst"
     case treemap = "Treemap"
     case circlePacking = "Circle Packing"
     case icicle = "Icicle"
+    case bubblePhysics = "Bubble Physics"
     public var id: String { rawValue }
 
     public var symbol: String {
@@ -70,6 +79,7 @@ public enum VisualizationKind: String, CaseIterable, Identifiable {
         case .treemap: return "square.grid.2x2"
         case .circlePacking: return "circle.hexagongrid"
         case .icicle: return "chart.bar.doc.horizontal"
+        case .bubblePhysics: return "bubbles.and.sparkles"
         }
     }
 }
@@ -116,6 +126,9 @@ public final class AppPreferences: ObservableObject {
     @AppStorage("excludedPathsJSON") private var excludedPathsJSON: String = "[]"
     @AppStorage("sunburstPalette") public var sunburstPaletteRaw: String = SunburstPaletteKind.vibrant.rawValue
     @AppStorage("appThemeMode") public var appThemeModeRaw: String = AppThemeMode.system.rawValue
+    @AppStorage("ambientBackgroundStyle") public var ambientBackgroundStyleRaw: String = AmbientBackgroundStyle.mist.rawValue
+    @AppStorage("largeFileMinMb") public var largeFileMinMb: Int = 500
+    @AppStorage("confirmBeforeClean") public var confirmBeforeClean: Bool = true
     @AppStorage("hasCompletedOnboarding") public var hasCompletedOnboarding: Bool = false
     @AppStorage("analysisViewMode") public var analysisViewModeRaw: String = AnalysisViewMode.split.rawValue
     @AppStorage("browserDisplayMode") public var browserDisplayModeRaw: String = BrowserDisplayMode.tree.rawValue

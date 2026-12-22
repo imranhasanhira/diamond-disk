@@ -26,7 +26,23 @@ size_t scanner_malloc_zone_pressure_relief(void);
  */
 #define BULK_BUF_WORDS ((256 * 1024) / 8)
 
+#define CARE_STATE_RUNNING 0
+
+#define CARE_STATE_DONE 1
+
+#define CARE_STATE_CANCELLED 2
+
+#define CARE_STATE_ERROR 3
+
+#define DAY_MS (((24 * 60) * 60) * 1000)
+
+#define OLD_DOWNLOAD_MS (90 * DAY_MS)
+
 #define SCANNER_CORE_VERSION 65536
+
+#define EDGE_BYTES (64 * 1024)
+
+#define IO_BUF_BYTES (1024 * 1024)
 
 /**
  * Maximum uncompressed size of a single filename block (64 KiB).
@@ -115,7 +131,23 @@ size_t scanner_malloc_zone_pressure_relief(void);
  */
 #define NO_D2 254
 
+typedef struct CareTaskHandle CareTaskHandle;
+
 typedef struct ScanHandle ScanHandle;
+
+typedef struct CareProgress {
+  uint8_t state;
+  uint64_t done;
+  uint64_t total;
+  uint8_t phase[64];
+  uint8_t current[256];
+} CareProgress;
+
+/**
+ * Optional OS-native trash callback (used by macOS Swift frontend to call `FileManager().trashItem(at:)`).
+ * Return contract: `0 = ok, 1 = locked/in-use, 2 = denied/TCC, 3 = gone, 4 = other error`.
+ */
+typedef int (*TrashCallback)(const char*);
 
 typedef struct ScanConfig {
   const char *const *target_paths;
@@ -205,6 +237,63 @@ typedef struct InspectorMeta {
   int64_t modified_epoch;
   uint32_t mode_or_attrs;
 } InspectorMeta;
+
+void scanner_free_string(char *ptr);
+
+uint8_t care_task_poll(const struct CareTaskHandle *handle, struct CareProgress *out_progress);
+
+void care_task_cancel(const struct CareTaskHandle *handle);
+
+char *care_task_poll_partial_json(const struct CareTaskHandle *handle,
+                                  uint64_t last_seen_gen,
+                                  uint64_t *out_gen);
+
+char *care_task_take_result_json(const struct CareTaskHandle *handle);
+
+void care_task_free(struct CareTaskHandle *handle);
+
+struct CareTaskHandle *care_start_junk_scan(void);
+
+struct CareTaskHandle *care_start_junk_clean(const char *const *ids,
+                                             size_t count,
+                                             TrashCallback trash_cb);
+
+struct CareTaskHandle *care_start_space_summary(const struct ScanHandle *scan_handle,
+                                                const char *root_path);
+
+struct CareTaskHandle *care_start_large_files(const struct ScanHandle *scan_handle,
+                                              uint64_t min_bytes,
+                                              uint32_t max_results);
+
+struct CareTaskHandle *care_start_duplicates(uint64_t min_bytes, uint32_t max_groups);
+
+struct CareTaskHandle *care_start_apps_list(void);
+
+struct CareTaskHandle *care_start_leftovers_scan(void);
+
+struct CareTaskHandle *care_trash_leftovers(const char *const *paths,
+                                            size_t count,
+                                            TrashCallback trash_cb);
+
+uint64_t care_reclaimable_bytes_for_path(const char *path);
+
+char *care_list_startup_json(void);
+
+char *care_set_startup_item(const char *id, int enabled);
+
+char *care_uninstall_app(const char *id, TrashCallback trash_cb);
+
+char *care_get_protection_json(void);
+
+char *care_local_advice_json(const char *question);
+
+char *care_save_feedback_json(const char *kind,
+                              uint8_t rating,
+                              const char *message,
+                              const char *email,
+                              int include_sys);
+
+uint8_t care_is_allowed_external_url(const char *url);
 
 uint32_t scanner_version(void);
 

@@ -66,6 +66,31 @@ public struct VisualizationContainerView: View {
                     canGoUp: canGoUp, palette: palette, formatBytes: formatBytes,
                     hoveredNodeId: $hoveredNodeId, selectedNodeId: $selectedNodeId, callbacks: callbacks
                 )
+            case .bubblePhysics:
+                BubblePhysicsCanvasView(
+                    bubbles: engine.getChildren(parentId: rootId, offset: 0, limit: 12, includeHidden: includeHidden).map { child in
+                        let path = engine.getFullPath(nodeId: child.id)
+                        return SpaceBubbleDTO(
+                            name: child.name,
+                            path: path,
+                            size: child.sizeBytes,
+                            kind: child.isDir ? "folder" : "file",
+                            icon: child.isDir ? "folder" : "file",
+                            reclaimable: CareEngine.reclaimableBytes(forPath: path)
+                        )
+                    },
+                    formatBytes: formatBytes,
+                    onSelect: { item in
+                        if let match = engine.getChildren(parentId: rootId, offset: 0, limit: 12, includeHidden: includeHidden)
+                            .first(where: { engine.getFullPath(nodeId: $0.id) == item.path }) {
+                            if match.isDir {
+                                callbacks.onDrillDown(match.id)
+                            } else {
+                                selectedNodeId = match.id
+                            }
+                        }
+                    }
+                )
             }
         }
         .modifier(VizInteractionModifier(

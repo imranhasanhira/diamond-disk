@@ -11,6 +11,9 @@ public sealed class AppPreferences
     public int ThreadOverride { get; set; }
     public string Palette { get; set; } = "Vibrant";
     public string Theme { get; set; } = "System";
+    public string BackgroundStyle { get; set; } = "Mist";
+    public int LargeFileMinMb { get; set; } = 500;
+    public bool ConfirmBeforeClean { get; set; } = true;
     public string Visualization { get; set; } = "Sunburst";
     public string PaneLayout { get; set; } = "Split";
     public string Browser { get; set; } = "Tree";

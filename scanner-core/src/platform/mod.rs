@@ -3,6 +3,7 @@
 
 pub mod ntfs;
 mod safety;
+pub mod trash;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -18,7 +19,10 @@ pub use linux::*;
 #[cfg(target_os = "windows")]
 pub use windows::*;
 
-pub use safety::{evaluate_safety, SafetyVerdict};
+pub use safety::{
+    evaluate_safety, has_disallowed_lexical_pattern, is_safe_cache_target, is_safe_leftover_target,
+    is_safe_user_path, SafetyVerdict,
+};
 
 use crate::node::{FLAG_DIR, FLAG_HIDDEN, FLAG_PACKAGE};
 
