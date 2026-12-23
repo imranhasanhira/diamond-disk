@@ -5,6 +5,12 @@ use crate::layout::{footer_folder, footer_scanning, icicle_row, pack_circles, sq
 use crate::prefs::Prefs;
 use crate::rescan::{handoff_needs_reload, ignore_duplicate_rescan, DisplayKey};
 use crate::trash::move_to_trash;
+use crate::ui::{
+    render_advisor, render_apps, render_bubble_physics, render_cleanup, render_drive_dock,
+    render_duplicates, render_feedback, render_large_files, render_protection, render_smart_scan,
+    render_space_map, render_speed, render_support, render_toasts, CareUiState, SidebarScreen,
+};
+use scanner_core::space_summary::SpaceBubble;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use scanner_core::platform::{evaluate_safety, inspector_meta, list_volumes, SafetyVerdict, VolumeRecord};
 use std::path::PathBuf;
@@ -53,6 +59,9 @@ pub struct DiamondApp {
     last_mount_poll: Instant,
     confirm_perm_delete: bool,
     pending_rescan: bool,
+    sidebar_collapsed: bool,
+    recents: Vec<(String, String)>,
+    care: CareUiState,
 }
 
 impl DiamondApp {
@@ -84,6 +93,9 @@ impl DiamondApp {
             last_mount_poll: Instant::now(),
             confirm_perm_delete: false,
             pending_rescan: false,
+            sidebar_collapsed: false,
+            recents: load_recents(),
+            care: CareUiState::default(),
         }
     }
 
@@ -115,6 +127,13 @@ impl DiamondApp {
             Engine::start(&paths, &self.prefs.excluded_paths, threads)
         };
         if let Some(engine) = engine {
+            if paths.len() == 1 {
+                let target = paths[0].clone();
+                self.recents.retain(|(_, p)| p != &target);
+                self.recents.insert(0, (name.clone(), target));
+                self.recents.truncate(6);
+                save_recents(&self.recents);
+            }
             let id = self.tabs.len() as u64 + 1;
             self.tabs.push(ScanTab {
                 title: name,
@@ -201,6 +220,90 @@ impl eframe::App for DiamondApp {
             }
         }
 
+        let prefs_snap = self.prefs.clone();
+        let fmt = move |b: u64| prefs_snap.format_bytes(b);
+        self.care.poll_workers(&fmt);
+
+        let side_w = if self.sidebar_collapsed { 56.0 } else { 208.0 };
+        egui::SidePanel::left("sidebar")
+            .exact_width(side_w)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if !self.sidebar_collapsed {
+                        ui.label(RichText::new("DiamondDisk").strong().size(13.5));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let icon = if self.sidebar_collapsed { "»" } else { "«" };
+                        if ui.small_button(icon).on_hover_text("Toggle Sidebar").clicked() {
+                            self.sidebar_collapsed = !self.sidebar_collapsed;
+                        }
+                    });
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if !self.sidebar_collapsed {
+                        ui.label(RichText::new("ANALYZE").size(10.0).strong().weak());
+                    }
+                    for s in [SidebarScreen::Volumes, SidebarScreen::SpaceMap] {
+                        let lbl = if self.sidebar_collapsed { &s.label()[..1] } else { s.label() };
+                        if ui.selectable_label(self.care.screen == s, lbl).on_hover_text(s.label()).clicked() {
+                            self.care.screen = s;
+                        }
+                    }
+                    ui.add_space(8.0);
+                    if !self.sidebar_collapsed {
+                        ui.label(RichText::new("CLEAN & OPTIMIZE").size(10.0).strong().weak());
+                    }
+                    for s in [
+                        SidebarScreen::SmartScan,
+                        SidebarScreen::Cleanup,
+                        SidebarScreen::LargeFiles,
+                        SidebarScreen::Duplicates,
+                        SidebarScreen::Advisor,
+                    ] {
+                        let lbl = if self.sidebar_collapsed { &s.label()[..1] } else { s.label() };
+                        if ui.selectable_label(self.care.screen == s, lbl).on_hover_text(s.label()).clicked() {
+                            self.care.screen = s;
+                        }
+                    }
+                    ui.add_space(8.0);
+                    if !self.sidebar_collapsed {
+                        ui.label(RichText::new("SYSTEM").size(10.0).strong().weak());
+                    }
+                    for s in [SidebarScreen::Speed, SidebarScreen::Apps, SidebarScreen::Protection] {
+                        let lbl = if self.sidebar_collapsed { &s.label()[..1] } else { s.label() };
+                        if ui.selectable_label(self.care.screen == s, lbl).on_hover_text(s.label()).clicked() {
+                            self.care.screen = s;
+                        }
+                    }
+                });
+                if !self.sidebar_collapsed {
+                    ui.separator();
+                    let recs: Vec<VolumeRecord> = self.volumes.iter().map(|v| v.rec.clone()).collect();
+                    let reclaim = self.care.safe_reclaimable_bytes();
+                    if let Some(mnt) = render_drive_dock(ui, &recs, reclaim, &fmt) {
+                        self.care.screen = SidebarScreen::Volumes;
+                        self.focused = Some(mnt);
+                    }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if !self.sidebar_collapsed {
+                        if ui.selectable_label(self.care.screen == SidebarScreen::Feedback, "Feedback").clicked() {
+                            self.care.screen = SidebarScreen::Feedback;
+                        }
+                        if ui.selectable_label(self.care.screen == SidebarScreen::Support, "Support").clicked() {
+                            self.care.screen = SidebarScreen::Support;
+                        }
+                    }
+                    if ui.small_button("Prefs").clicked() {
+                        self.show_prefs = true;
+                    }
+                });
+            });
+
         egui::TopBottomPanel::top("tabs")
             .exact_height(TAB_H)
             .show(ctx, |ui| tab_bar(self, ui));
@@ -208,11 +311,56 @@ impl eframe::App for DiamondApp {
             .exact_height(24.0)
             .show(ctx, |ui| view_menu(self, ui));
 
-        if self.active == 0 {
-            egui::CentralPanel::default().show(ctx, |ui| home_screen(self, ui));
+        let vol_recs: Vec<VolumeRecord> = self.volumes.iter().map(|v| v.rec.clone()).collect();
+        let active_tree = if self.active > 0 {
+            self.tabs.get(self.active - 1).map(|t| t.engine.tree_arc())
         } else {
-            analysis(self, ctx);
+            None
+        };
+
+        match self.care.screen {
+            SidebarScreen::Volumes => {
+                if self.active == 0 {
+                    egui::CentralPanel::default().show(ctx, |ui| show_home(self, ui));
+                } else {
+                    analysis(self, ctx);
+                }
+            }
+            SidebarScreen::SpaceMap => {
+                egui::CentralPanel::default().show(ctx, |ui| render_space_map(&mut self.care, ui, ctx, &vol_recs, &fmt));
+            }
+            SidebarScreen::SmartScan => {
+                egui::CentralPanel::default().show(ctx, |ui| render_smart_scan(&mut self.care, ui, ctx, &fmt));
+            }
+            SidebarScreen::Cleanup => {
+                egui::CentralPanel::default().show(ctx, |ui| render_cleanup(&mut self.care, ui, ctx, &fmt));
+            }
+            SidebarScreen::LargeFiles => {
+                egui::CentralPanel::default().show(ctx, |ui| render_large_files(&mut self.care, ui, ctx, active_tree, &fmt));
+            }
+            SidebarScreen::Duplicates => {
+                egui::CentralPanel::default().show(ctx, |ui| render_duplicates(&mut self.care, ui, ctx, &fmt));
+            }
+            SidebarScreen::Advisor => {
+                egui::CentralPanel::default().show(ctx, |ui| render_advisor(&mut self.care, ui));
+            }
+            SidebarScreen::Speed => {
+                egui::CentralPanel::default().show(ctx, |ui| render_speed(&mut self.care, ui));
+            }
+            SidebarScreen::Apps => {
+                egui::CentralPanel::default().show(ctx, |ui| render_apps(&mut self.care, ui, ctx, &fmt));
+            }
+            SidebarScreen::Protection => {
+                egui::CentralPanel::default().show(ctx, |ui| render_protection(&mut self.care, ui));
+            }
+            SidebarScreen::Feedback => {
+                egui::CentralPanel::default().show(ctx, |ui| render_feedback(&mut self.care, ui));
+            }
+            SidebarScreen::Support => {
+                egui::CentralPanel::default().show(ctx, render_support);
+            }
         }
+        render_toasts(&self.care, ctx);
 
         if self.show_prefs {
             prefs_window(self, ctx);
@@ -330,7 +478,7 @@ fn tab_bar(app: &mut DiamondApp, ui: &mut egui::Ui) {
 fn view_menu(app: &mut DiamondApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.menu_button("View", |ui| {
-            for v in ["Sunburst", "Treemap", "Circle Packing", "Icicle"] {
+            for v in ["Sunburst", "Treemap", "Circle Packing", "Icicle", "Bubble Physics"] {
                 if ui.radio_value(&mut app.prefs.visualization, v.to_string(), v).clicked() {
                     app.prefs.save();
                 }
@@ -363,13 +511,10 @@ fn view_menu(app: &mut DiamondApp, ui: &mut egui::Ui) {
     });
 }
 
-fn home_screen(app: &mut DiamondApp, ui: &mut egui::Ui) {
+fn show_home(app: &mut DiamondApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
-        ui.heading("◆ DiamondDisk");
+        ui.heading("Volumes & Folders");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("⚙").clicked() {
-                app.show_prefs = true;
-            }
             ui.label("Local volumes");
         });
     });
@@ -382,6 +527,16 @@ fn home_screen(app: &mut DiamondApp, ui: &mut egui::Ui) {
                 volume_group(app, ui, "INTERNAL DISKS", |v| v.rec.media_class <= 1);
                 volume_group(app, ui, "EXTERNAL & REMOVABLE", |v| v.rec.media_class == 2 || v.rec.media_class == 4);
                 volume_group(app, ui, "NETWORK VOLUMES", |v| v.rec.media_class == 3);
+                if !app.recents.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("RECENT SCANS").size(10.0).strong().weak());
+                    let recents_copy = app.recents.clone();
+                    for (rname, rpath) in recents_copy {
+                        if ui.button(format!("{rname} — {rpath}")).clicked() {
+                            app.open_scan(vec![rpath], rname, false);
+                        }
+                    }
+                }
                 ui.add_space(8.0);
                 ui.group(|ui| {
                     ui.label("Drop folders or libraries here to scan");
@@ -554,6 +709,7 @@ fn toolbar(app: &mut DiamondApp, ui: &mut egui::Ui) {
         ui.selectable_value(&mut app.prefs.visualization, "Treemap".into(), "Treemap");
         ui.selectable_value(&mut app.prefs.visualization, "Circle Packing".into(), "Pack");
         ui.selectable_value(&mut app.prefs.visualization, "Icicle".into(), "Icicle");
+        ui.selectable_value(&mut app.prefs.visualization, "Bubble Physics".into(), "Bubbles");
         ui.separator();
         ui.selectable_value(&mut app.prefs.pane_layout, "Split".into(), "Split");
         ui.selectable_value(&mut app.prefs.pane_layout, "Left".into(), "Left");
@@ -661,6 +817,7 @@ fn viz_pane(app: &mut DiamondApp, ui: &mut egui::Ui) {
             );
             let h = rect.height() / 6.0;
             painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(rect.width(), h)), 0.0, color_for(root));
+            let click_pos = if resp.clicked() { resp.interact_pointer_pos() } else { None };
             for (x0, x1, id, name, _) in row {
                 let r = Rect::from_min_max(
                     Pos2::new(rect.min.x + x0 as f32, rect.min.y + h),
@@ -670,17 +827,63 @@ fn viz_pane(app: &mut DiamondApp, ui: &mut egui::Ui) {
                 if r.width() > 36.0 {
                     painter.text(r.min + Vec2::splat(2.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(10.0), Color32::WHITE);
                 }
+                if let Some(pos) = click_pos {
+                    if r.contains(pos) {
+                        if let Some(k) = kids.iter().find(|c| c.id == id) {
+                            if k.is_dir() {
+                                tab.current_root = k.id;
+                                tab.generation += 1;
+                            }
+                            tab.selected = Some(k.id);
+                        }
+                    }
+                }
+            }
+        }
+        "Bubble Physics" => {
+            let bubbles: Vec<SpaceBubble> = kids
+                .iter()
+                .take(12)
+                .map(|k| SpaceBubble {
+                    name: k.name.clone(),
+                    path: k.id.to_string(),
+                    size: k.size,
+                    kind: if k.is_dir() { "folder" } else { "file" },
+                    icon: if k.is_dir() { "folder" } else { "file" },
+                    reclaimable: 0,
+                })
+                .collect();
+            let fmt = |b: u64| app.prefs.format_bytes(b);
+            let mut drill: Option<u32> = None;
+            render_bubble_physics(ui, &bubbles, &fmt, |b| {
+                if b.kind == "folder" {
+                    if let Ok(id) = b.path.parse::<u32>() {
+                        drill = Some(id);
+                    }
+                }
+            });
+            if let Some(id) = drill {
+                tab.current_root = id;
+                tab.generation += 1;
             }
         }
         "Circle Packing" => {
             let circles = pack_circles(&kids.iter().map(|k| k.size as f64).collect::<Vec<_>>());
             let scale = rect.width().min(rect.height()) / 8.0;
+            let click_pos = if resp.clicked() { resp.interact_pointer_pos() } else { None };
             for (k, c) in kids.iter().zip(circles) {
-                painter.circle_filled(
-                    rect.center() + Vec2::new(c.0 as f32 * scale / 20.0, c.1 as f32 * scale / 20.0),
-                    (c.2 as f32 * scale / 20.0).max(2.0),
-                    color_for(k.id),
-                );
+                let center = rect.center() + Vec2::new(c.0 as f32 * scale / 20.0, c.1 as f32 * scale / 20.0);
+                let rad = (c.2 as f32 * scale / 20.0).max(2.0);
+                painter.circle_filled(center, rad, color_for(k.id));
+                if let Some(pos) = click_pos {
+                    if pos.distance(center) <= rad {
+                        if k.is_dir() {
+                            tab.current_root = k.id;
+                            tab.generation += 1;
+                        }
+                        tab.selected = Some(k.id);
+                    }
+                }
             }
         }
         _ => {
@@ -1142,6 +1345,28 @@ fn apply_theme(ctx: &egui::Context, theme: &str) {
         "Light" => ctx.set_visuals(egui::Visuals::light()),
         "Dark" => ctx.set_visuals(egui::Visuals::dark()),
         _ => {}
+    }
+}
+
+fn recents_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join(".config/diamonddisk/recents.json")
+}
+
+fn load_recents() -> Vec<(String, String)> {
+    std::fs::read_to_string(recents_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_recents(items: &[(String, String)]) {
+    let p = recents_path();
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(items) {
+        let _ = std::fs::write(p, json);
     }
 }
 

@@ -41,4 +41,39 @@ public sealed class TrashQueue
     }
 
     public void Clear() => Items.Clear();
+
+    /// Moves a file or directory directly to the Windows Recycle Bin (FOF_ALLOWUNDO).
+    public static bool MoveToRecycleBin(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        var op = new SHFILEOPSTRUCT
+        {
+            wFunc = FO_DELETE,
+            pFrom = path + "\0\0",
+            fFlags = (ushort)(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT)
+        };
+        return SHFileOperation(ref op) == 0 && !op.fAnyOperationsAborted;
+    }
+
+    const uint FO_DELETE = 3;
+    const ushort FOF_SILENT = 0x04;
+    const ushort FOF_NOCONFIRMATION = 0x10;
+    const ushort FOF_ALLOWUNDO = 0x40;
+    const ushort FOF_NOERRORUI = 0x400;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    struct SHFILEOPSTRUCT
+    {
+        public IntPtr hwnd;
+        public uint wFunc;
+        public string pFrom;
+        public string? pTo;
+        public ushort fFlags;
+        public bool fAnyOperationsAborted;
+        public IntPtr hNameMappings;
+        public string? lpszProgressTitle;
+    }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int SHFileOperation(ref SHFILEOPSTRUCT op);
 }

@@ -21,7 +21,7 @@ public static class Volumes
         {
             var id = ScannerNative.Utf8Z(raw[i].MountPath);
             var name = ScannerNative.Utf8Z(raw[i].DisplayName);
-            list.Add(new VolumeBrief(id, string.IsNullOrEmpty(name) ? id : name, raw[i].UsedBytes));
+            list.Add(new VolumeBrief(id, string.IsNullOrEmpty(name) ? id : name, raw[i].UsedBytes, raw[i].TotalBytes));
         }
         return list;
     }

@@ -381,11 +381,11 @@ fn to_wide_nul(s: &str) -> Vec<u16> {
 }
 
 #[cfg(target_os = "windows")]
-fn read_reg_strings(hive: isize, subkey: &str) -> Vec<(String, String)> {
+fn read_reg_strings(hive: windows_sys::Win32::System::Registry::HKEY, subkey: &str) -> Vec<(String, String)> {
     use windows_sys::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, KEY_READ, REG_EXPAND_SZ, REG_SZ};
     let mut hkey: HKEY = std::ptr::null_mut();
     let sub = to_wide_nul(subkey);
-    if unsafe { RegOpenKeyExW(hive as HKEY, sub.as_ptr(), 0, KEY_READ, &mut hkey) } != 0 {
+    if unsafe { RegOpenKeyExW(hive, sub.as_ptr(), 0, KEY_READ, &mut hkey) } != 0 {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -406,7 +406,9 @@ fn read_reg_strings(hive: isize, subkey: &str) -> Vec<(String, String)> {
         if typ == REG_SZ || typ == REG_EXPAND_SZ {
             let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
             let u16s: Vec<u16> = data_buf[..data_len as usize]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .take_while(|&c| c != 0)
                 .collect();
@@ -419,12 +421,12 @@ fn read_reg_strings(hive: isize, subkey: &str) -> Vec<(String, String)> {
 }
 
 #[cfg(target_os = "windows")]
-fn read_approved_map(hive: isize, subkey: &str) -> HashMap<String, bool> {
+fn read_approved_map(hive: windows_sys::Win32::System::Registry::HKEY, subkey: &str) -> HashMap<String, bool> {
     use windows_sys::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, KEY_READ, REG_BINARY};
     let mut hkey: HKEY = std::ptr::null_mut();
     let sub = to_wide_nul(subkey);
     let mut map = HashMap::new();
-    if unsafe { RegOpenKeyExW(hive as HKEY, sub.as_ptr(), 0, KEY_READ, &mut hkey) } != 0 {
+    if unsafe { RegOpenKeyExW(hive, sub.as_ptr(), 0, KEY_READ, &mut hkey) } != 0 {
         return map;
     }
     let mut idx = 0u32;

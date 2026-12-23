@@ -465,7 +465,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "diamonddisk"
-version = "0.1.0"
+version = "0.1.8"
 dependencies = [
  "eframe",
  "egui",
@@ -2299,7 +2299,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "scanner_core"
-version = "0.1.0"
+version = "0.1.8"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-epoch",

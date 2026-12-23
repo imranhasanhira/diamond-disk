@@ -100,7 +100,7 @@ impl ScanHandle {
         }
     }
 
-    pub(crate) fn tree_arc(&self) -> Arc<RwLock<Option<ScanTree>>> {
+    pub fn tree_arc(&self) -> Arc<RwLock<Option<ScanTree>>> {
         Arc::clone(&self.tree)
     }
 }

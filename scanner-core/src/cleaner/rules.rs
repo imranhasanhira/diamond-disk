@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf};
 
 use crate::care_task::CachedJunkRoot;
 use crate::env::{home_dir, is_inside, is_real_dir, same_path};
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+use crate::env::DAY_MS;
+#[cfg(target_os = "windows")]
+use crate::env::{local_app_data, roaming_app_data, user_temp_dir};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CategoryKind {
@@ -46,6 +50,7 @@ impl JunkDef {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const PROFILE_CACHES: &[&str] = &[
     "Cache",
     "Code Cache",
@@ -56,8 +61,10 @@ const PROFILE_CACHES: &[&str] = &[
     "Service Worker/CacheStorage",
     "Service Worker/ScriptCache",
 ];
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const USER_DATA_CACHES: &[&str] = &["GrShaderCache", "ShaderCache", "GraphiteDawnCache"];
 
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
 fn is_chromium_profile(name: &str) -> bool {
     let low = name.to_ascii_lowercase();
     if low == "default" || low == "guest profile" || low == "system profile" {
@@ -84,6 +91,7 @@ fn subdirs(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn chromium_caches(user_data: &Path) -> Vec<PathBuf> {
     if !is_real_dir(user_data) {
         return Vec::new();

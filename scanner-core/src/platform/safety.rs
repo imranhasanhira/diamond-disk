@@ -225,30 +225,75 @@ pub fn is_safe_leftover_target(target: &Path, home: &Path) -> bool {
     let Some(parent) = abs.parent() else {
         return false;
     };
-    let lib = home.join("Library");
-    let allowed_parents = [
-        lib.join("Application Support"),
-        lib.join("Containers"),
-        lib.join("Group Containers"),
-        lib.join("Saved Application State"),
-    ];
-    if allowed_parents.iter().any(|root| same_path(parent, root)) {
-        return true;
-    }
     #[cfg(target_os = "macos")]
     {
+        let lib = home.join("Library");
+        let allowed_parents = [
+            lib.join("Application Support"),
+            lib.join("Containers"),
+            lib.join("Group Containers"),
+            lib.join("Saved Application State"),
+        ];
+        if allowed_parents.iter().any(|root| same_path(parent, root)) {
+            return true;
+        }
         if same_path(parent, Path::new("/Users/Deleted Users")) {
             return true;
         }
         if same_path(parent, Path::new("/")) {
             if let Some(name) = abs.file_name().map(|s| s.to_string_lossy().to_ascii_lowercase()) {
-                if name.starts_with("previous system") || name.starts_with("recovered items") {
-                    return true;
-                }
+                return name.starts_with("previous system") || name.starts_with("recovered items");
             }
         }
+        false
     }
-    false
+    #[cfg(target_os = "linux")]
+    {
+        let allowed_parents = [home.join(".local/share"), home.join(".config")];
+        if allowed_parents.iter().any(|root| same_path(parent, root)) {
+            if let Some(name) = abs.file_name().map(|s| s.to_string_lossy().to_ascii_lowercase()) {
+                if matches!(
+                    name.as_str(),
+                    "trash" | "applications" | "icons" | "fonts" | "themes" | "systemd"
+                        | "dbus" | "dbus-1" | "pulse" | "pipewire" | "keyrings" | "mime"
+                        | "flatpak" | "gvfs-metadata" | "dconf" | "autostart"
+                ) || name.starts_with("gtk-")
+                    || name.starts_with("qt")
+                    || name.starts_with("kde")
+                    || name.starts_with("gnome")
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        false
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let allowed_parents = [
+            home.join("AppData").join("Local"),
+            home.join("AppData").join("Roaming"),
+        ];
+        if allowed_parents.iter().any(|root| same_path(parent, root)) {
+            if let Some(name) = abs.file_name().map(|s| s.to_string_lossy().to_ascii_lowercase()) {
+                if matches!(
+                    name.as_str(),
+                    "temp" | "packages" | "programs" | "connecteddevicesplatform" | "comms"
+                        | "d3dscache" | "history" | "internet explorer" | "publisher" | "microsoft"
+                ) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        false
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (parent, home);
+        false
+    }
 }
 
 fn is_safe_home_path(abs: &Path, home: &Path) -> bool {
@@ -506,19 +551,37 @@ mod tests {
     #[test]
     fn leftover_target_guard_only_allows_direct_children() {
         let home = crate::env::home_dir();
-        assert!(!is_safe_leftover_target(&home.join("Library"), &home));
-        assert!(!is_safe_leftover_target(&home.join("Library/Containers"), &home));
-        assert!(!is_safe_leftover_target(&home.join("Library/Keychains/login.keychain-db"), &home));
-        assert!(!is_safe_leftover_target(&home.join("Library/Containers/a/b"), &home));
-        assert!(!is_safe_leftover_target(Path::new("/System/Library"), &home));
-        assert!(is_safe_leftover_target(&home.join("Library/Containers/com.old.app"), &home));
-        assert!(is_safe_leftover_target(&home.join("Library/Application Support/OldApp"), &home));
-        assert!(is_safe_leftover_target(&home.join("Library/Group Containers/group.com.old.app"), &home));
-        assert!(is_safe_leftover_target(&home.join("Library/Saved Application State/com.old.app.savedState"), &home));
         #[cfg(target_os = "macos")]
         {
+            assert!(!is_safe_leftover_target(&home.join("Library"), &home));
+            assert!(!is_safe_leftover_target(&home.join("Library/Containers"), &home));
+            assert!(!is_safe_leftover_target(&home.join("Library/Keychains/login.keychain-db"), &home));
+            assert!(!is_safe_leftover_target(&home.join("Library/Containers/a/b"), &home));
+            assert!(!is_safe_leftover_target(Path::new("/System/Library"), &home));
+            assert!(is_safe_leftover_target(&home.join("Library/Containers/com.old.app"), &home));
+            assert!(is_safe_leftover_target(&home.join("Library/Application Support/OldApp"), &home));
+            assert!(is_safe_leftover_target(&home.join("Library/Group Containers/group.com.old.app"), &home));
+            assert!(is_safe_leftover_target(&home.join("Library/Saved Application State/com.old.app.savedState"), &home));
             assert!(is_safe_leftover_target(Path::new("/Users/Deleted Users/olduser"), &home));
             assert!(is_safe_leftover_target(Path::new("/Previous System"), &home));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            assert!(!is_safe_leftover_target(&home.join(".local/share"), &home));
+            assert!(!is_safe_leftover_target(&home.join(".local/share/Trash"), &home));
+            assert!(!is_safe_leftover_target(&home.join(".config/systemd"), &home));
+            assert!(!is_safe_leftover_target(&home.join(".config/gtk-3.0"), &home));
+            assert!(!is_safe_leftover_target(&home.join(".config/old/nested"), &home));
+            assert!(is_safe_leftover_target(&home.join(".local/share/old_app"), &home));
+            assert!(is_safe_leftover_target(&home.join(".config/old_app"), &home));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            assert!(!is_safe_leftover_target(&home.join("AppData").join("Local"), &home));
+            assert!(!is_safe_leftover_target(&home.join("AppData").join("Local").join("Temp"), &home));
+            assert!(!is_safe_leftover_target(&home.join("AppData").join("Local").join("Microsoft"), &home));
+            assert!(!is_safe_leftover_target(Path::new(r"C:\Windows\System32"), &home));
+            assert!(is_safe_leftover_target(&home.join("AppData").join("Local").join("OldVendorApp"), &home));
         }
     }
 

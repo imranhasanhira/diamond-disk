@@ -104,6 +104,8 @@ public sealed class RustScannerEngine : IDisposable
         return ids;
     }
 
+    public T WithNativeHandle<T>(Func<IntPtr, T> body) => body(_handle);
+
     public void Dispose()
     {
         if (_handle != IntPtr.Zero)

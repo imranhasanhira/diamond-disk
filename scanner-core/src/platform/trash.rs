@@ -62,7 +62,6 @@ pub fn move_to_trash(path: &Path, trash_cb: TrashCallback) -> TrashOutcome {
 
 #[cfg(target_os = "linux")]
 pub fn move_to_trash_native(path: &Path) -> TrashOutcome {
-    use std::fs;
     use std::io::ErrorKind;
 
     let home = home_dir();

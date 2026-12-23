@@ -1,0 +1,282 @@
+{
+  "version": 2,
+  "source_of_truth": "mac-app/Sources/DiamondDisk/State/CareStore.swift",
+  "rules": {
+    "windows_ui_globs": [
+      "windows-app/DiamondDisk/**/*.xaml",
+      "windows-app/DiamondDisk/**/*.cs"
+    ],
+    "windows_exclude": [
+      "windows-app/DiamondDisk/obj/",
+      "windows-app/DiamondDisk/bin/",
+      "windows-app/DiamondDisk/HelperScan.cs"
+    ],
+    "linux_ui_globs": [
+      "linux-app/src/**/*.rs"
+    ],
+    "linux_exclude": [
+      "linux-app/src/care.rs",
+      "linux-app/src/engine.rs",
+      "linux-app/src/helper.rs",
+      "linux-app/src/prefs.rs",
+      "linux-app/src/trash.rs",
+      "linux-app/src/rescan.rs"
+    ],
+    "macos_ui_globs": [
+      "mac-app/Sources/DiamondDisk/Views/**/*.swift",
+      "mac-app/Sources/DiamondDisk/App/DiamondDiskApp.swift"
+    ]
+  },
+  "sidebar_screens": [
+    {
+      "id": "volumes",
+      "group": "ANALYZE",
+      "name": "Volumes & Folders",
+      "macos_enum": "volumes",
+      "macos_markers": ["HomeView"],
+      "windows_markers": ["\"Volumes & Folders\"", "BuildHome"],
+      "linux_markers": ["\"Volumes & Folders\"", "show_home"],
+      "actions": [
+        "Pick volume or folder",
+        "Start / cancel / rescan",
+        "Switch visualizations (Sunburst, Treemap, Circle Packing, Icicle, Bubble Physics)",
+        "Browse Tree / List / Icon views",
+        "Inspect item, search, mark for Trash Queue",
+        "Open recent scans and tabs"
+      ]
+    },
+    {
+      "id": "spaceMap",
+      "group": "ANALYZE",
+      "name": "Space Map",
+      "macos_enum": "spaceMap",
+      "macos_markers": ["SpaceMapScreen"],
+      "windows_markers": ["\"Space Map\"", "SpaceMapView"],
+      "linux_markers": ["\"Space Map\"", "render_space_map"],
+      "actions": [
+        "Pick source (Home or volume)",
+        "Map Space / Rescan",
+        "Interact with Bubble Physics canvas",
+        "Reveal folder/file in OS file manager",
+        "View reclaimable badge per bubble"
+      ]
+    },
+    {
+      "id": "smartScan",
+      "group": "CLEAN & OPTIMIZE",
+      "name": "Smart Scan",
+      "macos_enum": "smartScan",
+      "macos_markers": ["SmartScanView"],
+      "windows_markers": ["\"Smart Scan\"", "SmartScanView"],
+      "linux_markers": ["\"Smart Scan\"", "render_smart_scan"],
+      "actions": [
+        "Run combined scan (junk, large files, duplicates, speed, protection)",
+        "Cancel scan",
+        "Review summary cards and jump to section",
+        "One-click clean safe items"
+      ]
+    },
+    {
+      "id": "cleanup",
+      "group": "CLEAN & OPTIMIZE",
+      "name": "Cleanup",
+      "macos_enum": "cleanup",
+      "macos_markers": ["CleanupView"],
+      "windows_markers": ["\"Cleanup\"", "CleanupView"],
+      "linux_markers": ["\"Cleanup\"", "render_cleanup"],
+      "actions": [
+        "Scan junk categories",
+        "Select/deselect categories (Review stays unchecked)",
+        "Clean selected items to Trash / Recycle Bin",
+        "View permission-denied guidance"
+      ]
+    },
+    {
+      "id": "largeFiles",
+      "group": "CLEAN & OPTIMIZE",
+      "name": "Large Files",
+      "macos_enum": "largeFiles",
+      "macos_markers": ["LargeFilesView"],
+      "windows_markers": ["\"Large Files\"", "LargeFilesView"],
+      "linux_markers": ["\"Large Files\"", "render_large_files"],
+      "actions": [
+        "Inline threshold presets (50 MB–2 GB) and custom MB (10–100,000)",
+        "Live progress banner and streaming results",
+        "Cancel / Rescan",
+        "Filter by file type, sort Largest / Oldest with Modified Date column",
+        "Reveal in file manager and move selected to Trash / Recycle Bin"
+      ]
+    },
+    {
+      "id": "duplicates",
+      "group": "CLEAN & OPTIMIZE",
+      "name": "Duplicates",
+      "macos_enum": "duplicates",
+      "macos_markers": ["DuplicatesView"],
+      "windows_markers": ["\"Duplicates\"", "DuplicatesView"],
+      "linux_markers": ["\"Duplicates\"", "render_duplicates"],
+      "actions": [
+        "Scan exact duplicates (size -> partial hash -> SHA-256)",
+        "Auto-select duplicates keeping newest/oldest",
+        "Reveal copies in file manager",
+        "Move selected duplicates to Trash / Recycle Bin"
+      ]
+    },
+    {
+      "id": "advisor",
+      "group": "CLEAN & OPTIMIZE",
+      "name": "Advisor",
+      "macos_enum": "advisor",
+      "macos_markers": ["AdvisorView"],
+      "windows_markers": ["\"Advisor\"", "AdvisorView"],
+      "linux_markers": ["\"Advisor\"", "render_advisor"],
+      "actions": [
+        "Ask offline local advisor question",
+        "Review safe/review/keep suggestions",
+        "Jump to relevant Care screen"
+      ]
+    },
+    {
+      "id": "speed",
+      "group": "SYSTEM",
+      "name": "Speed",
+      "macos_enum": "speed",
+      "macos_markers": ["SpeedView"],
+      "windows_markers": ["\"Speed\"", "SpeedView"],
+      "linux_markers": ["\"Speed\"", "render_speed"],
+      "actions": [
+        "List startup / login items with impact badge",
+        "Toggle enabled/disabled (respects admin/canToggle)",
+        "Refresh list"
+      ]
+    },
+    {
+      "id": "apps",
+      "group": "SYSTEM",
+      "name": "Applications",
+      "macos_enum": "apps",
+      "macos_markers": ["AppsView"],
+      "windows_markers": ["\"Applications\"", "AppsView"],
+      "linux_markers": ["\"Applications\"", "render_apps"],
+      "actions": [
+        "Search and sort (Size, Name, Updated, Installed)",
+        "View Installed vs Updated dates and reconciliation breakdown",
+        "Uninstall / move to Trash (or show System/Protected pill)",
+        "Leftovers & Migration tab (Review-only, unchecked, move to Trash)"
+      ]
+    },
+    {
+      "id": "protection",
+      "group": "SYSTEM",
+      "name": "Protection",
+      "macos_enum": "protection",
+      "macos_markers": ["ProtectionView"],
+      "windows_markers": ["\"Protection\"", "ProtectionView"],
+      "linux_markers": ["\"Protection\"", "render_protection"],
+      "actions": [
+        "View offline security/protection score and notes",
+        "Check realtime, firewall, definitions freshness",
+        "Refresh status"
+      ]
+    },
+    {
+      "id": "feedback",
+      "group": "FOOTER",
+      "name": "Feedback",
+      "macos_enum": "feedback",
+      "macos_markers": ["FeedbackView"],
+      "windows_markers": ["\"Feedback\"", "FeedbackView"],
+      "linux_markers": ["\"Feedback\"", "render_feedback"],
+      "actions": [
+        "Pick feedback kind and optional rating",
+        "Save feedback locally (100% offline)",
+        "Optionally open allowlisted mailto link"
+      ]
+    },
+    {
+      "id": "support",
+      "group": "FOOTER",
+      "name": "Support",
+      "macos_enum": "support",
+      "macos_markers": ["SupportView"],
+      "windows_markers": ["\"Support\"", "SupportView"],
+      "linux_markers": ["\"Support\"", "render_support"],
+      "actions": [
+        "View offline troubleshooting & app info",
+        "Open allowlisted external links"
+      ]
+    }
+  ],
+  "visualizations": [
+    {
+      "id": "sunburst",
+      "name": "Sunburst",
+      "macos_enum": "sunburst",
+      "macos_markers": ["SunburstHost"],
+      "windows_markers": ["\"Sunburst\""],
+      "linux_markers": ["\"Sunburst\""]
+    },
+    {
+      "id": "treemap",
+      "name": "Treemap",
+      "macos_enum": "treemap",
+      "macos_markers": ["TreemapCanvasView"],
+      "windows_markers": ["\"Treemap\""],
+      "linux_markers": ["\"Treemap\""]
+    },
+    {
+      "id": "circlePacking",
+      "name": "Circle Packing",
+      "macos_enum": "circlePacking",
+      "macos_markers": ["CirclePackingCanvasView"],
+      "windows_markers": ["\"Circle Packing\""],
+      "linux_markers": ["\"Circle Packing\""]
+    },
+    {
+      "id": "icicle",
+      "name": "Icicle",
+      "macos_enum": "icicle",
+      "macos_markers": ["IcicleCanvasView"],
+      "windows_markers": ["\"Icicle\""],
+      "linux_markers": ["\"Icicle\""]
+    },
+    {
+      "id": "bubblePhysics",
+      "name": "Bubble Physics",
+      "macos_enum": "bubblePhysics",
+      "macos_markers": ["BubblePhysicsCanvasView"],
+      "windows_markers": ["\"Bubble Physics\"", "BubblePhysicsView"],
+      "linux_markers": ["\"Bubble Physics\"", "render_bubble_physics"]
+    }
+  ],
+  "shared_chrome": [
+    {
+      "id": "trashQueue",
+      "name": "Trash Queue",
+      "macos_markers": ["TrashQueueDrawerView"],
+      "windows_markers": ["TrashQueue"],
+      "linux_markers": ["move_to_trash", "Move Selected to Trash"]
+    },
+    {
+      "id": "settings",
+      "name": "Preferences",
+      "macos_markers": ["SettingsView"],
+      "windows_markers": ["ShowSettings"],
+      "linux_markers": ["show_prefs"]
+    },
+    {
+      "id": "driveDock",
+      "name": "Sidebar Drive Dock",
+      "macos_markers": ["driveDock"],
+      "windows_markers": ["\"DRIVES\"", "BuildDriveDock"],
+      "linux_markers": ["\"DRIVES\"", "render_drive_dock"]
+    },
+    {
+      "id": "toasts",
+      "name": "Toast Overlay",
+      "macos_markers": ["ToastOverlayView"],
+      "windows_markers": ["ShowToast"],
+      "linux_markers": ["render_toasts"]
+    }
+  ]
+}

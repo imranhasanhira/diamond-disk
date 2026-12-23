@@ -129,15 +129,18 @@ pub fn save_feedback(
 }
 
 fn feedback_dir() -> PathBuf {
-    let home = home_dir();
-    #[cfg(target_os = "macos")]
-    return home.join("Library/Application Support/DiamondDisk/feedback");
     #[cfg(target_os = "windows")]
     return crate::env::roaming_app_data().join(r"DiamondDisk\feedback");
-    #[cfg(target_os = "linux")]
-    return home.join(".local/share/diamonddisk/feedback");
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-    return home.join(".diamonddisk/feedback");
+    #[cfg(not(target_os = "windows"))]
+    {
+        let home = home_dir();
+        #[cfg(target_os = "macos")]
+        return home.join("Library/Application Support/DiamondDisk/feedback");
+        #[cfg(target_os = "linux")]
+        return home.join(".local/share/diamonddisk/feedback");
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        return home.join(".diamonddisk/feedback");
+    }
 }
 
 fn write_private_file(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {

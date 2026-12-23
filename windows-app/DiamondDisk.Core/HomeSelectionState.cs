@@ -1,6 +1,6 @@
 namespace DiamondDisk.Core;
 
-public readonly record struct VolumeBrief(string Id, string Name, ulong UsedBytes);
+public readonly record struct VolumeBrief(string Id, string Name, ulong UsedBytes, ulong TotalBytes = 0);
 
 public static class HomeSelectionState
 {

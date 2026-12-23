@@ -1,4 +1,5 @@
 mod app;
+mod care;
 mod engine;
 mod explorer;
 mod helper;
@@ -7,6 +8,7 @@ mod layout;
 mod prefs;
 mod rescan;
 mod trash;
+mod ui;
 mod viz;
 
 fn main() {

@@ -1,5 +1,6 @@
 using System.Text;
 using DiamondDisk.Core;
+using DiamondDisk.Views;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -20,6 +21,9 @@ public sealed partial class MainWindow : Window
     readonly HashSet<string> _selected = [];
     string? _focused;
     List<VolumeBrief> _volumes = [];
+    string _activeScreen = "volumes";
+    bool _sidebarCollapsed;
+    readonly Dictionary<string, UIElement> _careCache = [];
 
     public MainWindow()
     {
@@ -33,7 +37,14 @@ public sealed partial class MainWindow : Window
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         _timer.Tick += (_, _) =>
         {
-            if (_active == 0) RefreshVolumes();
+            if (_activeScreen != "volumes") return;
+            if (_active == 0)
+            {
+                RefreshVolumes();
+                Render();
+                return;
+            }
+            if (_prefs.Visualization == "Bubble Physics") return;
             Render();
         };
         _timer.Start();
@@ -47,6 +58,11 @@ public sealed partial class MainWindow : Window
     {
         var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
             .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (e.Key == VirtualKey.Escape && _active > 0)
+        {
+            _tabs[_active - 1].Engine.Cancel();
+            return;
+        }
         if (!ctrl) return;
         if (e.Key == VirtualKey.T) { _active = 0; Render(); }
         if (e.Key == VirtualKey.W && _active > 0) CloseTab(_active);
@@ -63,16 +79,221 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    void Navigate(string screen)
+    {
+        _activeScreen = screen;
+        BuildSidebar();
+        Body.Children.Clear();
+        if (screen == "volumes")
+        {
+            Render();
+            return;
+        }
+        if (!_careCache.TryGetValue(screen, out var view))
+        {
+            view = screen switch
+            {
+                "spaceMap" => new SpaceMapView(_prefs, CoveringEngine, ShowToast),
+                "smartScan" => new SmartScanView(_prefs, Navigate, ShowToast),
+                "cleanup" => new CleanupView(_prefs, ShowToast),
+                "largeFiles" => new LargeFilesView(_prefs, () => CoveringEngine(null), ShowToast),
+                "duplicates" => new DuplicatesView(_prefs, ShowToast),
+                "advisor" => new AdvisorView(Navigate),
+                "speed" => new SpeedView(ShowToast),
+                "apps" => new AppsView(_prefs, ShowToast),
+                "protection" => new ProtectionView(),
+                "feedback" => new FeedbackView(ShowToast),
+                "support" => new SupportView(),
+                _ => new SpaceMapView(_prefs, CoveringEngine, ShowToast),
+            };
+            _careCache[screen] = view;
+        }
+        Body.Children.Add(view);
+    }
+
+    RustScannerEngine? CoveringEngine(string? rootPath)
+    {
+        foreach (var tab in _tabs)
+        {
+            var tabRoot = tab.RootPath.TrimEnd('\\', '/');
+            if (rootPath == null)
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('\\', '/');
+                if (string.Equals(tabRoot, home, StringComparison.OrdinalIgnoreCase) || tabRoot.Length <= 2)
+                    return tab.Engine;
+            }
+            else if (string.Equals(tabRoot, rootPath.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+            {
+                return tab.Engine;
+            }
+        }
+        return null;
+    }
+
+    void ShowToast(string message, bool isError)
+    {
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 8, 12, 8),
+            Background = new SolidColorBrush(isError
+                ? Windows.UI.Color.FromArgb(235, 185, 28, 28)
+                : Windows.UI.Color.FromArgb(235, 30, 41, 59)),
+            Child = new TextBlock
+            {
+                Text = message,
+                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255))
+            }
+        };
+        ToastHost.Children.Add(border);
+        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+        t.Tick += (_, _) => { t.Stop(); ToastHost.Children.Remove(border); };
+        t.Start();
+    }
+
+    void BuildSidebar()
+    {
+        SidebarCol.Width = new GridLength(_sidebarCollapsed ? 56 : 208);
+        Sidebar.Children.Clear();
+        var outer = new Grid();
+        outer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        outer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        outer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var nav = new StackPanel { Padding = new Thickness(8, 8, 8, 8), Spacing = 4 };
+        var topRow = new Grid();
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        if (!_sidebarCollapsed)
+        {
+            topRow.Children.Add(new TextBlock { Text = "DiamondDisk", FontWeight = Microsoft.UI.Text.FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) });
+        }
+        var toggle = new Button { Content = _sidebarCollapsed ? "»" : "«", FontSize = 11, Padding = new Thickness(6, 2, 6, 2) };
+        ToolTipService.SetToolTip(toggle, "Toggle Sidebar");
+        toggle.Click += (_, _) => { _sidebarCollapsed = !_sidebarCollapsed; BuildSidebar(); };
+        Grid.SetColumn(toggle, 1);
+        topRow.Children.Add(toggle);
+        nav.Children.Add(topRow);
+
+        if (!_sidebarCollapsed) nav.Children.Add(new TextBlock { Text = "ANALYZE", FontSize = 10, Opacity = 0.6, Margin = new Thickness(8, 6, 0, 2) });
+        nav.Children.Add(NavButton("Volumes & Folders", "volumes"));
+        nav.Children.Add(NavButton("Space Map", "spaceMap"));
+        if (!_sidebarCollapsed) nav.Children.Add(new TextBlock { Text = "CLEAN & OPTIMIZE", FontSize = 10, Opacity = 0.6, Margin = new Thickness(8, 10, 0, 2) });
+        nav.Children.Add(NavButton("Smart Scan", "smartScan"));
+        nav.Children.Add(NavButton("Cleanup", "cleanup"));
+        nav.Children.Add(NavButton("Large Files", "largeFiles"));
+        nav.Children.Add(NavButton("Duplicates", "duplicates"));
+        nav.Children.Add(NavButton("Advisor", "advisor"));
+        if (!_sidebarCollapsed) nav.Children.Add(new TextBlock { Text = "SYSTEM", FontSize = 10, Opacity = 0.6, Margin = new Thickness(8, 10, 0, 2) });
+        nav.Children.Add(NavButton("Speed", "speed"));
+        nav.Children.Add(NavButton("Applications", "apps"));
+        nav.Children.Add(NavButton("Protection", "protection"));
+        var scroll = new ScrollViewer { Content = nav };
+        Grid.SetRow(scroll, 0);
+        outer.Children.Add(scroll);
+
+        if (!_sidebarCollapsed)
+        {
+            var dock = BuildDriveDock();
+            Grid.SetRow(dock, 1);
+            outer.Children.Add(dock);
+        }
+
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Padding = new Thickness(8, 6, 8, 8) };
+        if (!_sidebarCollapsed)
+        {
+            var fb = new Button { Content = "Feedback", FontSize = 11 };
+            fb.Click += (_, _) => Navigate("feedback");
+            var sup = new Button { Content = "Support", FontSize = 11 };
+            sup.Click += (_, _) => Navigate("support");
+            footer.Children.Add(fb);
+            footer.Children.Add(sup);
+        }
+        var gear = new Button { Content = "Preferences", FontSize = 11 };
+        gear.Click += (_, _) => ShowSettings();
+        footer.Children.Add(gear);
+        Grid.SetRow(footer, 2);
+        outer.Children.Add(footer);
+
+        Sidebar.Children.Add(outer);
+    }
+
+    Button NavButton(string label, string id)
+    {
+        var active = _activeScreen == id;
+        var btn = new Button
+        {
+            Content = _sidebarCollapsed ? label[..1] : label,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = _sidebarCollapsed ? HorizontalAlignment.Center : HorizontalAlignment.Left,
+            Background = active
+                ? new SolidColorBrush(Windows.UI.Color.FromArgb(40, 14, 165, 233))
+                : new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0))
+        };
+        ToolTipService.SetToolTip(btn, label);
+        btn.Click += (_, _) => Navigate(id);
+        return btn;
+    }
+
+    FrameworkElement BuildDriveDock()
+    {
+        var stack = new StackPanel { Padding = new Thickness(12, 6, 12, 6), Spacing = 4 };
+        stack.Children.Add(new TextBlock { Text = "DRIVES", FontSize = 10, Opacity = 0.6 });
+        foreach (var v in _volumes.Take(3))
+        {
+            var vol = v;
+            var pct = vol.TotalBytes > 0
+                ? Math.Clamp((double)vol.UsedBytes / vol.TotalBytes, 0.02, 1.0)
+                : (vol.UsedBytes > 0 ? 0.5 : 0.0);
+            var reclaim = CareClient.ReclaimableBytesForPath(vol.Id);
+            var reclaimFrac = vol.TotalBytes > 0 ? Math.Clamp((double)reclaim / vol.TotalBytes, 0.0, pct) : 0.0;
+            var barGrid = new Grid { Height = 5 };
+            barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0.0, pct - reclaimFrac), GridUnitType.Star) });
+            barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(reclaimFrac, GridUnitType.Star) });
+            barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0.0, 1.0 - pct), GridUnitType.Star) });
+            var usedRect = new Border { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 14, 165, 233)), CornerRadius = new CornerRadius(2, 0, 0, 2) };
+            Grid.SetColumn(usedRect, 0);
+            var junkRect = new Border { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 249, 115, 22)) };
+            Grid.SetColumn(junkRect, 1);
+            var freeRect = new Border { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(60, 148, 163, 184)), CornerRadius = new CornerRadius(0, 2, 2, 0) };
+            Grid.SetColumn(freeRect, 2);
+            barGrid.Children.Add(usedRect);
+            barGrid.Children.Add(junkRect);
+            barGrid.Children.Add(freeRect);
+
+            var row = new Button
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(4),
+                Content = new StackPanel
+                {
+                    Spacing = 2,
+                    Children =
+                    {
+                        new TextBlock { Text = $"{vol.Name} · {_prefs.FormatBytes(vol.UsedBytes)}", FontSize = 11 },
+                        barGrid
+                    }
+                }
+            };
+            row.Click += (_, _) => { _activeScreen = "volumes"; _focused = vol.Id; _selected.Clear(); _selected.Add(vol.Id); Render(); };
+            stack.Children.Add(row);
+        }
+        return stack;
+    }
+
     void Render()
     {
+        BuildSidebar();
         TabsPanel.Children.Clear();
         TabsPanel.Children.Add(TabButton("Home", 0, false));
         for (var i = 0; i < _tabs.Count; i++)
             TabsPanel.Children.Add(TabButton(_tabs[i].Title, i + 1, true));
         var plus = new Button { Content = "+", Margin = new Thickness(6, 0, 0, 0) };
-        plus.Click += (_, _) => { _active = 0; Render(); };
+        plus.Click += (_, _) => { _activeScreen = "volumes"; _active = 0; Render(); };
         TabsPanel.Children.Add(plus);
 
+        if (_activeScreen != "volumes") return;
         Body.Children.Clear();
         if (_active == 0) Body.Children.Add(BuildHome());
         else Body.Children.Add(BuildAnalysis(_tabs[_active - 1]));
@@ -199,7 +420,7 @@ public sealed partial class MainWindow : Window
         if (admin && !IsElevated())
             engine = TryElevatedScan(paths);
         engine ??= new RustScannerEngine(paths, _prefs.ExcludedPaths, (byte)Math.Clamp(_prefs.ThreadOverride, 0, 16));
-        _tabs.Add(new ScanTab { Title = title, Engine = engine, Root = 1 });
+        _tabs.Add(new ScanTab { Title = title, RootPath = paths.Count == 1 ? paths[0] : "", Engine = engine, Root = 1 });
         _active = _tabs.Count;
         Render();
     }
@@ -261,22 +482,43 @@ public sealed partial class MainWindow : Window
         root.Children.Add(bar);
 
         var split = new Grid();
-        split.ColumnDefinitions.Add(new ColumnDefinition());
-        split.ColumnDefinitions.Add(new ColumnDefinition());
+        var leftLen = _prefs.PaneLayout == "Right" ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        var rightLen = _prefs.PaneLayout == "Left" ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = leftLen });
+        split.ColumnDefinitions.Add(new ColumnDefinition { Width = rightLen });
         var prog = tab.Engine.Poll();
         var scanning = prog.State is 0 or 1;
-        var viz = new Canvas { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-        DrawViz(viz, tab, scanning);
-        if (scanning)
+        var vizElement = new Canvas { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        UIElement leftPane = vizElement;
+        if (_prefs.Visualization == "Bubble Physics")
         {
-            viz.Children.Add(new TextBlock
+            var kids = tab.Engine.Children(tab.Root, 0, 12, _prefs.ShowHidden)
+                .Select(c => new SpaceBubbleDto(c.Name, tab.Engine.FullPath(c.Id), c.Size, c.IsDir ? "folder" : "file", c.IsDir ? "folder" : "file", CareClient.ReclaimableBytesForPath(tab.Engine.FullPath(c.Id))))
+                .ToList();
+            var bv = new BubblePhysicsView();
+            bv.SetData(kids, _prefs.FormatBytes, b =>
             {
-                Text = $"Scanning… {prog.FilesScanned} files · {_prefs.FormatBytes(prog.BytesScanned)}\nCancel Scan (Esc)",
-                Margin = new Thickness(24)
+                var hit = tab.Engine.Children(tab.Root, 0, 80, _prefs.ShowHidden)
+                    .FirstOrDefault(c => c.IsDir && string.Equals(tab.Engine.FullPath(c.Id), b.Path, StringComparison.OrdinalIgnoreCase));
+                if (hit != null) { tab.Root = hit.Id; Render(); }
+                else WinUiHelpers.RevealInExplorer(b.Path);
             });
+            leftPane = bv;
         }
-        Grid.SetColumn(viz, 0);
-        split.Children.Add(viz);
+        else
+        {
+            DrawViz(vizElement, tab, scanning);
+            if (scanning)
+            {
+                vizElement.Children.Add(new TextBlock
+                {
+                    Text = $"Scanning… {prog.FilesScanned} files · {_prefs.FormatBytes(prog.BytesScanned)}\nCancel Scan (Esc)",
+                    Margin = new Thickness(24)
+                });
+            }
+        }
+        Grid.SetColumn(leftPane, 0);
+        split.Children.Add(leftPane);
 
         var explorer = new Grid();
         explorer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(30) });
@@ -292,36 +534,59 @@ public sealed partial class MainWindow : Window
         header.Children.Add(up);
         header.Children.Add(new TextBlock { Text = tab.Engine.FullPath(tab.Root), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) });
         explorer.Children.Add(header);
-        var list = new ListView();
-        foreach (var child in tab.Engine.Children(tab.Root, 0, 500, _prefs.ShowHidden))
+        FrameworkElement browserView;
+        var children = tab.Engine.Children(tab.Root, 0, 500, _prefs.ShowHidden);
+        if (_prefs.Browser == "Icon")
         {
-            var row = new Grid();
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(88) });
-            var label = _prefs.Truncation == "Middle" ? Layouts.MiddleTruncate(child.Name, 42) : child.Name;
-            var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-            nameRow.Children.Add(new TextBlock { Text = label });
-            if (child.IsHidden)
+            var gridWrap = new GridView();
+            foreach (var child in children)
             {
-                var mark = new FontIcon { FontFamily = new FontFamily("Segoe MDL2 Assets"), Glyph = "\uED1A", FontSize = 10, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Top };
-                ToolTipService.SetToolTip(mark, "Hidden");
-                nameRow.Children.Add(mark);
+                var c = child;
+                var tile = new StackPanel { Width = 100, Padding = new Thickness(6), Spacing = 4 };
+                tile.Children.Add(new TextBlock { Text = c.IsDir ? "📁" : "📄", FontSize = 24, HorizontalAlignment = HorizontalAlignment.Center });
+                tile.Children.Add(new TextBlock { Text = Layouts.MiddleTruncate(c.Name, 14), FontSize = 11, TextAlignment = TextAlignment.Center });
+                tile.Children.Add(new TextBlock { Text = _prefs.FormatBytes(c.Size), FontSize = 10, Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Center });
+                var item = new GridViewItem { Content = tile };
+                item.DoubleTapped += (_, _) => { if (c.IsDir) { tab.Root = c.Id; Render(); } };
+                gridWrap.Items.Add(item);
             }
-            row.Children.Add(nameRow);
-            var size = new TextBlock { Text = _prefs.FormatBytes(child.Size), HorizontalAlignment = HorizontalAlignment.Right };
-            Grid.SetColumn(size, 1);
-            row.Children.Add(size);
-            var item = new ListViewItem { Content = row, Tag = child };
-            item.DoubleTapped += (_, _) => { if (child.IsDir) { tab.Root = child.Id; Render(); } };
-            item.RightTapped += (_, _) =>
-            {
-                _trash.Mark(child.Id, child.Name, tab.Engine.FullPath(child.Id), child.Size, child.Flags, false, false);
-                Render();
-            };
-            list.Items.Add(item);
+            browserView = gridWrap;
         }
-        Grid.SetRow(list, 1);
-        explorer.Children.Add(list);
+        else
+        {
+            var list = new ListView();
+            foreach (var child in children)
+            {
+                var row = new Grid();
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(88) });
+                var label = _prefs.Truncation == "Middle" ? Layouts.MiddleTruncate(child.Name, 42) : child.Name;
+                var prefix = _prefs.Browser == "Tree" ? (child.IsDir ? "▸ " : "    ") : "";
+                var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                nameRow.Children.Add(new TextBlock { Text = prefix + label });
+                if (child.IsHidden)
+                {
+                    var mark = new FontIcon { FontFamily = new FontFamily("Segoe MDL2 Assets"), Glyph = "\uED1A", FontSize = 10, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Top };
+                    ToolTipService.SetToolTip(mark, "Hidden");
+                    nameRow.Children.Add(mark);
+                }
+                row.Children.Add(nameRow);
+                var size = new TextBlock { Text = _prefs.FormatBytes(child.Size), HorizontalAlignment = HorizontalAlignment.Right };
+                Grid.SetColumn(size, 1);
+                row.Children.Add(size);
+                var item = new ListViewItem { Content = row, Tag = child };
+                item.DoubleTapped += (_, _) => { if (child.IsDir) { tab.Root = child.Id; Render(); } };
+                item.RightTapped += (_, _) =>
+                {
+                    _trash.Mark(child.Id, child.Name, tab.Engine.FullPath(child.Id), child.Size, child.Flags, false, false);
+                    Render();
+                };
+                list.Items.Add(item);
+            }
+            browserView = list;
+        }
+        Grid.SetRow(browserView, 1);
+        explorer.Children.Add(browserView);
         Grid.SetColumn(explorer, 1);
         split.Children.Add(explorer);
         Grid.SetRow(split, 1);
@@ -406,20 +671,29 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            var cx = 240.0; var cy = 210.0; var radius = 180.0;
+            var cx = 240.0; var cy = 210.0; var outerR = 175.0; var innerR = 66.0;
             var arcs = Layouts.Sunburst(kids.Select(k => k.Size).ToList(), total);
             for (var i = 0; i < arcs.Count && i < kids.Count; i++)
             {
-                var mid = (arcs[i].Start + arcs[i].End) / 2;
-                var r = new Microsoft.UI.Xaml.Shapes.Rectangle
-                {
-                    Width = 28,
-                    Height = 28,
-                    Fill = BrushFor(kids[i].Id)
-                };
-                Canvas.SetLeft(r, cx + Math.Cos(mid) * radius * 0.7);
-                Canvas.SetTop(r, cy + Math.Sin(mid) * radius * 0.7);
-                canvas.Children.Add(r);
+                var (start, end) = arcs[i];
+                var sweep = Math.Min(Math.Tau - 0.001, end - start);
+                if (sweep <= 0.002) continue;
+                var large = sweep > Math.PI;
+                var p1 = new Windows.Foundation.Point(cx + Math.Cos(start) * outerR, cy + Math.Sin(start) * outerR);
+                var p2 = new Windows.Foundation.Point(cx + Math.Cos(start + sweep) * outerR, cy + Math.Sin(start + sweep) * outerR);
+                var p3 = new Windows.Foundation.Point(cx + Math.Cos(start + sweep) * innerR, cy + Math.Sin(start + sweep) * innerR);
+                var p4 = new Windows.Foundation.Point(cx + Math.Cos(start) * innerR, cy + Math.Sin(start) * innerR);
+                var fig = new PathFigure { StartPoint = p1, IsClosed = true, IsFilled = true };
+                fig.Segments.Add(new ArcSegment { Point = p2, Size = new Windows.Foundation.Size(outerR, outerR), IsLargeArc = large, SweepDirection = SweepDirection.Clockwise });
+                fig.Segments.Add(new LineSegment { Point = p3 });
+                fig.Segments.Add(new ArcSegment { Point = p4, Size = new Windows.Foundation.Size(innerR, innerR), IsLargeArc = large, SweepDirection = SweepDirection.Counterclockwise });
+                var geo = new PathGeometry();
+                geo.Figures.Add(fig);
+                var wedge = new Microsoft.UI.Xaml.Shapes.Path { Data = geo, Fill = BrushFor(kids[i].Id) };
+                var hit = kids[i];
+                ToolTipService.SetToolTip(wedge, $"{hit.Name} — {_prefs.FormatBytes(hit.Size)}");
+                wedge.Tapped += (_, _) => { if (hit.IsDir) { tab.Root = hit.Id; Render(); } };
+                canvas.Children.Add(wedge);
             }
             canvas.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
             {
@@ -480,14 +754,33 @@ public sealed partial class MainWindow : Window
 
     async void ShowSettings()
     {
-        var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(new TextBlock { Text = "General · Scanner · Permissions · Appearance" });
+        var panel = new StackPanel { Spacing = 10, MinWidth = 340 };
         var hidden = new CheckBox { Content = "Show Hidden Files", IsChecked = _prefs.ShowHidden };
+        var binary = new CheckBox { Content = "Use Binary Units (KiB / MiB / GiB)", IsChecked = _prefs.SizeBinary };
+        var confirm = new CheckBox { Content = "Confirm Before Cleaning", IsChecked = _prefs.ConfirmBeforeClean };
+        var defTrash = new CheckBox { Content = "Default Delete Action: Move to Recycle Bin", IsChecked = _prefs.DefaultTrash };
+        var largeMb = new TextBox { Header = "Large File Threshold (MB)", Text = _prefs.LargeFileMinMb.ToString() };
+        var theme = new ComboBox { Header = "Theme", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var t in new[] { "System", "Light", "Dark" }) theme.Items.Add(t);
+        theme.SelectedItem = _prefs.Theme;
+        var excludes = new TextBox { Header = "Excluded Paths (one per line)", AcceptsReturn = true, Height = 80, Text = string.Join("\n", _prefs.ExcludedPaths) };
         panel.Children.Add(hidden);
+        panel.Children.Add(binary);
+        panel.Children.Add(confirm);
+        panel.Children.Add(defTrash);
+        panel.Children.Add(largeMb);
+        panel.Children.Add(theme);
+        panel.Children.Add(excludes);
         var dlg = new ContentDialog { Title = "Preferences", Content = panel, PrimaryButtonText = "Save", CloseButtonText = "Close", XamlRoot = Root.XamlRoot };
         if (await dlg.ShowAsync() == ContentDialogResult.Primary)
         {
             _prefs.ShowHidden = hidden.IsChecked == true;
+            _prefs.SizeBinary = binary.IsChecked == true;
+            _prefs.ConfirmBeforeClean = confirm.IsChecked == true;
+            _prefs.DefaultTrash = defTrash.IsChecked == true;
+            if (int.TryParse(largeMb.Text.Trim(), out var mb)) _prefs.LargeFileMinMb = Math.Clamp(mb, 10, 100_000);
+            if (theme.SelectedItem is string th) _prefs.Theme = th;
+            _prefs.ExcludedPaths = excludes.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             _prefs.Save();
             Render();
         }
@@ -507,6 +800,13 @@ public sealed partial class MainWindow : Window
     void OnVizTreemap(object s, RoutedEventArgs e) { _prefs.Visualization = "Treemap"; _prefs.Save(); Render(); }
     void OnVizPack(object s, RoutedEventArgs e) { _prefs.Visualization = "Circle Packing"; _prefs.Save(); Render(); }
     void OnVizIcicle(object s, RoutedEventArgs e) { _prefs.Visualization = "Icicle"; _prefs.Save(); Render(); }
+    void OnVizBubble(object s, RoutedEventArgs e)
+    {
+        _prefs.Visualization = "Bubble Physics";
+        _prefs.Save();
+        if (_active > 0) Render();
+        else Navigate("spaceMap");
+    }
     void OnPaneSplit(object s, RoutedEventArgs e) { _prefs.PaneLayout = "Split"; _prefs.Save(); Render(); }
     void OnPaneLeft(object s, RoutedEventArgs e) { _prefs.PaneLayout = "Left"; _prefs.Save(); Render(); }
     void OnPaneRight(object s, RoutedEventArgs e) { _prefs.PaneLayout = "Right"; _prefs.Save(); Render(); }
@@ -522,6 +822,7 @@ public sealed partial class MainWindow : Window
 sealed class ScanTab
 {
     public string Title { get; set; } = "";
+    public string RootPath { get; set; } = "";
     public required RustScannerEngine Engine { get; set; }
     public uint Root { get; set; }
     public bool Rescanning { get; set; }

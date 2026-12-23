@@ -119,6 +119,65 @@ public static class Layouts
         return circles;
     }
 
+    /// <summary>
+    /// Deterministic spring-packed Bubble Physics layout for Space Map and Analyzer visualization.
+    /// Produces finite, non-overlapping radii scaled cleanly into <paramref name="width"/> x <paramref name="height"/>.
+    /// </summary>
+    public static List<(double X, double Y, double R)> BubblePhysicsLayout(
+        IReadOnlyList<ulong> sizes,
+        double width,
+        double height)
+    {
+        var result = new List<(double X, double Y, double R)>(sizes.Count);
+        if (sizes.Count == 0 || width <= 0 || height <= 0) return result;
+        var maxSize = Math.Max(1.0, sizes.Max(s => (double)s));
+        var baseR = Math.Min(width, height) * 0.16;
+        var cx = width * 0.5;
+        var cy = height * 0.5;
+
+        // Place in golden-angle spiral then relax overlaps deterministically.
+        const double golden = 2.399963229728653;
+        for (var i = 0; i < sizes.Count; i++)
+        {
+            var frac = Math.Sqrt(Math.Max(0.05, sizes[i] / maxSize));
+            var r = Math.Max(18.0, baseR * frac);
+            var dist = i == 0 ? 0.0 : (r * 0.9 + Math.Sqrt(i) * baseR * 0.55);
+            var angle = i * golden;
+            result.Add((cx + Math.Cos(angle) * dist, cy + Math.Sin(angle) * dist, r));
+        }
+
+        for (var iter = 0; iter < 18; iter++)
+        {
+            for (var i = 0; i < result.Count; i++)
+            {
+                var (xi, yi, ri) = result[i];
+                // Gentle pull toward center.
+                xi += (cx - xi) * 0.04;
+                yi += (cy - yi) * 0.04;
+                for (var j = 0; j < result.Count; j++)
+                {
+                    if (i == j) continue;
+                    var (xj, yj, rj) = result[j];
+                    var dx = xi - xj;
+                    var dy = yi - yj;
+                    var dist = Math.Sqrt(dx * dx + dy * dy);
+                    var minDist = ri + rj + 6.0;
+                    if (dist < minDist)
+                    {
+                        if (dist < 0.001) { dx = 1; dy = 0; dist = 1; }
+                        var push = (minDist - dist) * 0.35;
+                        xi += dx / dist * push;
+                        yi += dy / dist * push;
+                    }
+                }
+                xi = Math.Clamp(xi, ri + 6, Math.Max(ri + 6, width - ri - 6));
+                yi = Math.Clamp(yi, ri + 6, Math.Max(ri + 6, height - ri - 6));
+                result[i] = (xi, yi, ri);
+            }
+        }
+        return result;
+    }
+
     public static string MiddleTruncate(string name, int maxChars)
     {
         if (name.Length <= maxChars || maxChars < 3) return name;

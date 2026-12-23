@@ -408,10 +408,7 @@ fn walk_large_files(
                 return false;
             }
             let name = String::from_utf8_lossy(name_bytes);
-            if is_cache_dir_name(&name) && is_inside(&app_data, p) {
-                return false;
-            }
-            true
+            !(is_cache_dir_name(&name) && is_inside(&app_data, p))
         },
         |parent, entry, depth| push_candidate(parent, entry, false, depth),
     );

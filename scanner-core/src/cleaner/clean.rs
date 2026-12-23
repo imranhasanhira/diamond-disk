@@ -170,6 +170,22 @@ pub fn clean_junk(
     Ok(result)
 }
 
+fn is_busy_error(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        e.raw_os_error() == Some(libc::EBUSY)
+    }
+    #[cfg(windows)]
+    {
+        matches!(e.raw_os_error(), Some(32 | 33))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = e;
+        false
+    }
+}
+
 fn unlink_file(path: &Path) -> Result<(), &'static str> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -179,6 +195,7 @@ fn unlink_file(path: &Path) -> Result<(), &'static str> {
                 if let Ok(meta) = std::fs::symlink_metadata(path) {
                     let mut perms = meta.permissions();
                     if perms.readonly() {
+                        #[allow(clippy::permissions_set_readonly_false)]
                         perms.set_readonly(false);
                         let _ = std::fs::set_permissions(path, perms);
                         if std::fs::remove_file(path).is_ok() {
@@ -190,7 +207,7 @@ fn unlink_file(path: &Path) -> Result<(), &'static str> {
             }
             if e.kind() == std::io::ErrorKind::NotFound {
                 Ok(())
-            } else if e.raw_os_error() == Some(libc::EBUSY) {
+            } else if is_busy_error(&e) {
                 Err("locked")
             } else {
                 Err("denied")
@@ -298,6 +315,7 @@ pub fn delete_dir_contents_safe(target: &Path, root: &Path, cutoff_ms: Option<u6
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     #[test]

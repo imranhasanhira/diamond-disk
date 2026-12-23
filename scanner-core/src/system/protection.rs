@@ -221,7 +221,7 @@ fn probe_platform() -> ProtectionStatus {
     let enabled = realtime.unwrap_or(true);
     notes.push(if enabled { "Microsoft Defender appears active".to_string() } else { "Real-time protection is off".to_string() });
 
-    let fw_share = if total_count > 0 { (20 * on_count) / total_count } else { 0 };
+    let fw_share = (20 * on_count).checked_div(total_count).unwrap_or(0);
     let score = (if enabled { 35 } else { 0 }) + (if realtime == Some(true) { 25 } else { 0 }) + fw_share + 20;
 
     ProtectionStatus {

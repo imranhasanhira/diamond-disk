@@ -196,6 +196,68 @@ pub fn pack_circles(sizes: &[f64]) -> Vec<(f64, f64, f64)> {
     c
 }
 
+/// Deterministic spring-packed Bubble Physics layout for Space Map and Analyzer visualization.
+pub fn bubble_physics_layout(sizes: &[u64], width: f64, height: f64) -> Vec<(f64, f64, f64)> {
+    if sizes.is_empty() || width <= 0.0 || height <= 0.0 {
+        return Vec::new();
+    }
+    let max_size = sizes.iter().copied().max().unwrap_or(1).max(1) as f64;
+    let base_r = width.min(height) * 0.16;
+    let cx = width * 0.5;
+    let cy = height * 0.5;
+    let golden = 2.399_963_229_728_653_f64;
+
+    let mut out: Vec<(f64, f64, f64)> = sizes
+        .iter()
+        .enumerate()
+        .map(|(i, &sz)| {
+            let frac = (sz as f64 / max_size).max(0.05).sqrt();
+            let r = (base_r * frac).max(18.0);
+            let dist = if i == 0 {
+                0.0
+            } else {
+                r * 0.9 + (i as f64).sqrt() * base_r * 0.55
+            };
+            let angle = (i as f64) * golden;
+            (cx + angle.cos() * dist, cy + angle.sin() * dist, r)
+        })
+        .collect();
+
+    for _ in 0..18 {
+        let snap = out.clone();
+        for (i, item) in out.iter_mut().enumerate() {
+            let (mut xi, mut yi, ri) = *item;
+            xi += (cx - xi) * 0.04;
+            yi += (cy - yi) * 0.04;
+            for (j, &(xj, yj, rj)) in snap.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                let mut dx = xi - xj;
+                let mut dy = yi - yj;
+                let mut dist = (dx * dx + dy * dy).sqrt();
+                let min_dist = ri + rj + 6.0;
+                if dist < min_dist {
+                    if dist < 0.001 {
+                        dx = 1.0;
+                        dy = 0.0;
+                        dist = 1.0;
+                    }
+                    let push = (min_dist - dist) * 0.35;
+                    xi += dx / dist * push;
+                    yi += dy / dist * push;
+                }
+            }
+            let max_x = (width - ri - 6.0).max(ri + 6.0);
+            let max_y = (height - ri - 6.0).max(ri + 6.0);
+            xi = xi.clamp(ri + 6.0, max_x);
+            yi = yi.clamp(ri + 6.0, max_y);
+            *item = (xi, yi, ri);
+        }
+    }
+    out
+}
+
 pub fn footer_scanning(files: u64, bytes: u64, fmt: impl Fn(u64) -> String) -> String {
     format!("{} files · {}", files, fmt(bytes))
 }

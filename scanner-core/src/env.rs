@@ -308,7 +308,7 @@ pub fn system_mount() -> PathBuf {
                 return PathBuf::from(format!("{}\\", s.to_ascii_uppercase()));
             }
         }
-        return PathBuf::from(r"C:\");
+        PathBuf::from(r"C:\")
     }
     #[cfg(not(windows))]
     {

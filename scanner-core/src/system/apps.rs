@@ -8,7 +8,9 @@ use std::sync::{Mutex, OnceLock};
 use rustc_hash::FxHasher;
 
 use crate::care_task::{care_cache, CareProgressTracker, MutationGuard};
-use crate::platform::trash::{TrashCallback, TrashOutcome};
+use crate::platform::trash::TrashCallback;
+#[cfg(target_os = "macos")]
+use crate::platform::trash::TrashOutcome;
 
 #[derive(Clone, Debug)]
 pub struct InstalledApp {
@@ -323,6 +325,32 @@ pub fn normalize_win_uninstall_cmd(raw: &str) -> String {
 }
 
 #[cfg(target_os = "windows")]
+pub fn parse_win_install_date_ms(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.len() != 8 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let y: i64 = s[0..4].parse().ok()?;
+    let m: u32 = s[4..6].parse().ok()?;
+    let d: u32 = s[6..8].parse().ok()?;
+    if !(1970..=2100).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Howard Hinnant civil-from-days inverse for UTC epoch days.
+    let y_adj = y - i64::from(m <= 2);
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = (y_adj - era * 400) as u64;
+    let m_adj = if m > 2 { m - 3 } else { m + 9 } as u64;
+    let doy = (153 * m_adj + 2) / 5 + (d as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400_000)
+}
+
+#[cfg(target_os = "windows")]
 fn list_platform_apps(_progress: &CareProgressTracker) -> AppsInventory {
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
@@ -342,7 +370,9 @@ fn list_platform_apps(_progress: &CareProgressTracker) -> AppsInventory {
             return None;
         }
         let u16s: Vec<u16> = buf[..len as usize]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|&c| c != 0)
             .collect();
@@ -403,14 +433,23 @@ fn list_platform_apps(_progress: &CareProgressTracker) -> AppsInventory {
                     let dedupe = format!("{}|{}", app_name.to_ascii_lowercase(), version.as_deref().unwrap_or(""));
                     let id = short_id("win", &format!("{sub}\\{child_name}"));
                     let icon_path = get_str(ckey, "DisplayIcon").filter(|d| !d.to_ascii_lowercase().contains(".dll"));
+                    let loc_meta = path.as_deref().and_then(|p| std::fs::symlink_metadata(p).ok());
+                    let installed_ms = get_str(ckey, "InstallDate")
+                        .as_deref()
+                        .and_then(parse_win_install_date_ms)
+                        .or_else(|| loc_meta.as_ref().map(crate::env::birthtime_ms).filter(|&v| v > 0));
+                    let updated_ms = loc_meta
+                        .as_ref()
+                        .map(crate::env::mtime_ms)
+                        .filter(|&v| v > 0);
                     let entry = InstalledApp {
                         id,
                         name: app_name,
                         version,
                         publisher,
                         size,
-                        installed_ms: None,
-                        updated_ms: None,
+                        installed_ms,
+                        updated_ms,
                         last_used_ms: None,
                         path,
                         icon_path,
@@ -532,14 +571,17 @@ fn parse_desktop_app(text: &str, path: &Path, fname: &str) -> Option<InstalledAp
         return None;
     }
     let name = name.unwrap_or_else(|| fname.trim_end_matches(".desktop").to_string());
+    let meta = std::fs::symlink_metadata(path).ok();
+    let installed_ms = meta.as_ref().map(crate::env::birthtime_ms).filter(|&v| v > 0);
+    let updated_ms = meta.as_ref().map(crate::env::mtime_ms).filter(|&v| v > 0);
     Some(InstalledApp {
         id: short_id("linux", &path.to_string_lossy()),
         name,
         version: None,
         publisher: None,
         size: None,
-        installed_ms: None,
-        updated_ms: None,
+        installed_ms,
+        updated_ms,
         last_used_ms: None,
         path: Some(path.to_string_lossy().into_owned()),
         icon_path: icon,
@@ -573,6 +615,15 @@ mod tests {
         assert!(is_allowed_mac_app_path("/Applications/Demo.app"));
         assert!(!is_allowed_mac_app_path("/System/Applications/Safari.app"));
         assert!(!is_allowed_mac_app_path("/Applications/NotAnApp"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn win_install_date_parser_validates_format() {
+        assert_eq!(parse_win_install_date_ms("19700101"), Some(0));
+        assert!(parse_win_install_date_ms("20240615").is_some());
+        assert_eq!(parse_win_install_date_ms("20241301"), None);
+        assert_eq!(parse_win_install_date_ms("bad"), None);
     }
 
     #[test]

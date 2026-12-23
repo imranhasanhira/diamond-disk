@@ -10,6 +10,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  screen-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cross-platform UI screen parity
+        run: python3 scripts/check_screen_parity.py
+
   macos:
     runs-on: macos-latest
     steps:

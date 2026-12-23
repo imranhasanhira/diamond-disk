@@ -13,6 +13,8 @@ DiamondDisk is a 100% offline disk analyzer. Pull requests should keep that guar
 just check
 ```
 
+Commits run `scripts/ci_local.sh` through the pre-commit hook. That gate uses Rust 1.100 or newer and checks macOS, Windows, and Linux.
+
 On macOS this runs Rust clippy/tests and Swift tests. On Linux also build `linux-app`. On Windows also `dotnet test`.
 
 ## Privacy

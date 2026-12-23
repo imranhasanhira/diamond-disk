@@ -83,6 +83,11 @@ impl Engine {
         p
     }
 
+    pub fn tree_arc(&self) -> std::sync::Arc<std::sync::RwLock<Option<scanner_core::tree::ScanTree>>> {
+        let _g = self.lock.lock().unwrap();
+        unsafe { (*self.handle).tree_arc() }
+    }
+
     pub fn cancel(&self) {
         unsafe { scanner_cancel(self.handle) };
     }

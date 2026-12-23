@@ -1,5 +1,6 @@
 //! Native Recycle Bin (Windows) and Trash (macOS / Linux XDG) measurement and emptying.
 
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default)]
