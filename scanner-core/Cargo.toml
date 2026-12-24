@@ -1,6 +1,6 @@
 [package]
 name = "scanner_core"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 description = "Ultra-fast, low-memory cross-platform disk scanner core"
 

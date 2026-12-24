@@ -252,7 +252,7 @@ dotnet test windows-app/DiamondDisk.Tests/DiamondDisk.Tests.csproj
 ```bash
 sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev
 cargo build --release --manifest-path linux-app/Cargo.toml
-bash scripts/package-linux.sh 0.1.8
+bash scripts/package-linux.sh 0.1.9
 ```
 
 <p align="center">MIT · <a href="CONTRIBUTING.md">Contributing</a> · <a href="docs/RELEASING.md">Releasing</a></p>
