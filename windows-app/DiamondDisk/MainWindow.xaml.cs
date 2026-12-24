@@ -489,7 +489,7 @@ public sealed partial class MainWindow : Window
         var prog = tab.Engine.Poll();
         var scanning = prog.State is 0 or 1;
         var vizElement = new Canvas { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-        UIElement leftPane = vizElement;
+        FrameworkElement leftPane = vizElement;
         if (_prefs.Visualization == "Bubble Physics")
         {
             var kids = tab.Engine.Children(tab.Root, 0, 12, _prefs.ShowHidden)
@@ -697,12 +697,12 @@ public sealed partial class MainWindow : Window
             }
             canvas.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
             {
-                Width = radius * 2 * 0.24,
-                Height = radius * 2 * 0.24,
+                Width = innerR * 2,
+                Height = innerR * 2,
                 Fill = new SolidColorBrush(Microsoft.UI.Colors.DarkSlateGray)
             });
-            Canvas.SetLeft(canvas.Children[^1], cx - radius * 0.24);
-            Canvas.SetTop(canvas.Children[^1], cy - radius * 0.24);
+            Canvas.SetLeft(canvas.Children[^1], cx - innerR);
+            Canvas.SetTop(canvas.Children[^1], cy - innerR);
         }
         _ = scanning;
     }
