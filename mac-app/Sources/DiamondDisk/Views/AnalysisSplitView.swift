@@ -56,6 +56,14 @@ public struct AnalysisSplitView: View {
         tab.versionToken &+ session.previewVersion
     }
 
+    private var browserVersionToken: Int {
+        session.previewEngine != nil ? session.previewVersion : tab.versionToken
+    }
+
+    private var browserNodeRefresh: NodeRefreshEvent? {
+        session.previewEngine == nil ? tab.lastNodeRefresh : nil
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             toolbar
@@ -396,7 +404,8 @@ public struct AnalysisSplitView: View {
                 engine: vizEngine,
                 rootNodeId: displayRootId,
                 showHidden: tab.showHidden,
-                versionToken: dataToken,
+                versionToken: browserVersionToken,
+                nodeRefresh: browserNodeRefresh,
                 sizeUnitMode: prefs.sizeUnitMode,
                 truncationMode: prefs.filenameTruncationMode,
                 hoveredNodeId: $tab.hoveredNodeId,
@@ -414,7 +423,8 @@ public struct AnalysisSplitView: View {
                 rootNodeId: displayRootId,
                 parentTotalBytes: vizEngine.getNodeSummary(nodeId: displayRootId)?.allocatedBytes ?? 0,
                 showHidden: tab.showHidden,
-                versionToken: dataToken,
+                versionToken: browserVersionToken,
+                nodeRefresh: browserNodeRefresh,
                 sizeUnitMode: prefs.sizeUnitMode,
                 truncationMode: prefs.filenameTruncationMode,
                 hoveredNodeId: $tab.hoveredNodeId,

@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use crate::care_task::{care_cache, CareProgressTracker, MutationGuard};
 use crate::cleaner::bin::empty_bin;
 use crate::cleaner::downloads::find_old_downloads;
+use crate::cleaner::history::record_operation;
 use crate::cleaner::rules::{platform_categories, CategoryKind, JunkDef};
+use crate::cleaner::whitelist::load_whitelist;
 use crate::env::{birthtime_ms, mtime_ms, now_ms};
 use crate::platform::is_safe_cache_target;
 use crate::platform::trash::{move_to_trash, TrashCallback, TrashOutcome};
@@ -45,6 +47,9 @@ pub fn clean_junk(
 ) -> Result<CleanResult, String> {
     let _guard = MutationGuard::try_acquire()
         .ok_or_else(|| "Another cleanup or system action is already running".to_string())?;
+    let started_ms = now_ms();
+    // Fail-closed: abort immediately if an existing whitelist cannot be read or parsed.
+    let whitelist = load_whitelist()?;
 
     let wanted: HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
     // Critical safety ordering: empty Recycle Bin / Trash strictly BEFORE moving Old Downloads to it.
@@ -68,6 +73,10 @@ pub fn clean_junk(
             break;
         }
         progress.update(def.name, idx as u64, total, None, true);
+        if whitelist.is_category_protected(def.id) {
+            result.skipped.push(format!("{} skipped (Protected by whitelist)", def.name));
+            continue;
+        }
 
         match def.kind {
             CategoryKind::Recycle => {
@@ -126,7 +135,12 @@ pub fn clean_junk(
                         if excluded.contains(&name) {
                             continue;
                         }
-                        let sub = delete_cache_entry(&entry.path(), &root.path, cutoff);
+                        let entry_path = entry.path();
+                        if whitelist.is_path_protected(&entry_path) {
+                            result.skipped.push(format!("{} skipped (Protected by whitelist)", entry_path.display()));
+                            continue;
+                        }
+                        let sub = delete_cache_entry(&entry_path, &root.path, cutoff);
                         tally.freed = tally.freed.saturating_add(sub.freed);
                         tally.removed = tally.removed.saturating_add(sub.removed);
                         tally.locked = tally.locked.saturating_add(sub.locked);
@@ -165,6 +179,16 @@ pub fn clean_junk(
         cache.junk_categories.clear();
         cache.junk_roots.clear();
     }
+
+    record_operation(
+        "cleanup",
+        started_ms,
+        result.freed,
+        result.removed,
+        result.failed,
+        result.skipped.len() as u64,
+        &format!("Cleaned {} item(s)", result.removed),
+    );
 
     progress.update("Done", total, total, None, true);
     Ok(result)

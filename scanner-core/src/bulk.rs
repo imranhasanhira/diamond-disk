@@ -14,10 +14,18 @@ const VLNK: u32 = 5;
 
 /// `SF_RESTRICTED` (System Integrity Protection) from macOS `<sys/stat.h>`.
 const SF_RESTRICTED: u32 = 0x0008_0000;
+/// `SF_DATALESS` (iCloud / FileProvider cloud-only placeholder) from macOS `<sys/stat.h>`.
+const SF_DATALESS: u32 = 0x4000_0000;
 /// `UF_HIDDEN` from macOS `<sys/stat.h>`.
 const UF_HIDDEN: u32 = 0x0000_8000;
 /// `ATTR_CMN_ERROR` from macOS `<sys/attr.h>` (missing in older `libc` versions).
 const ATTR_CMN_ERROR: libc::attrgroup_t = 0x2000_0000;
+/// Extended APFS attributes carried in `forkattr` when `FSOPT_ATTR_CMN_EXTENDED` is set.
+const FSOPT_NOFOLLOW_VAL: u64 = 0x0000_0001;
+const FSOPT_ATTR_CMN_EXTENDED_VAL: u64 = 0x0000_0020;
+const ATTR_CMNEXT_CLONEID: libc::attrgroup_t = 0x0000_0100;
+const ATTR_CMNEXT_EXT_FLAGS: libc::attrgroup_t = 0x0000_0200;
+const EF_SHARES_ALL_BLOCKS: u64 = 0x0000_0040;
 
 /// Single parsed entry produced by `getattrlistbulk` or `fallback`.
 #[derive(Debug)]
@@ -27,6 +35,8 @@ pub struct DirEntry<'a> {
     pub flags: u16,
     pub file_id: u64,
     pub link_count: u32,
+    pub clone_id: u64,
+    pub shares_all_blocks: bool,
 }
 
 #[repr(C)]
@@ -71,7 +81,7 @@ impl BulkBuffer {
 
 /// Builds the canonical `libc::attrlist` requesting metadata in a single kernel round-trip.
 #[inline]
-fn build_attrlist() -> libc::attrlist {
+fn build_attrlist(extended: bool) -> libc::attrlist {
     libc::attrlist {
         bitmapcount: libc::ATTR_BIT_MAP_COUNT,
         reserved: 0,
@@ -84,7 +94,11 @@ fn build_attrlist() -> libc::attrlist {
         volattr: 0,
         dirattr: 0,
         fileattr: libc::ATTR_FILE_ALLOCSIZE | libc::ATTR_FILE_LINKCOUNT,
-        forkattr: 0,
+        forkattr: if extended {
+            ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_EXT_FLAGS
+        } else {
+            0
+        },
     }
 }
 
@@ -104,17 +118,23 @@ pub fn scan_dir<F>(dir_fd: libc::c_int, buf: &mut BulkBuffer, mut on_entry: F) -
 where
     F: FnMut(DirEntry<'_>),
 {
-    let mut attrlist = build_attrlist();
+    let mut use_extended = true;
+    let mut attrlist = build_attrlist(use_extended);
 
     loop {
         let (ptr, cap) = buf.as_mut_ptr_and_len();
+        let options = if use_extended {
+            FSOPT_NOFOLLOW_VAL | FSOPT_ATTR_CMN_EXTENDED_VAL
+        } else {
+            FSOPT_NOFOLLOW_VAL
+        };
         let count = unsafe {
             libc::getattrlistbulk(
                 dir_fd,
                 &mut attrlist as *mut libc::attrlist as *mut libc::c_void,
                 ptr,
                 cap,
-                0,
+                options,
             )
         };
         if count == 0 {
@@ -123,6 +143,11 @@ where
         if count < 0 {
             let err = unsafe { *libc::__error() };
             if err == libc::EINTR {
+                continue;
+            }
+            if use_extended && (err == libc::ENOTSUP || err == libc::EINVAL) {
+                use_extended = false;
+                attrlist = build_attrlist(false);
                 continue;
             }
             return Err(classify_errno(err));
@@ -245,7 +270,25 @@ where
                         alloc_bytes = v as u64;
                     }
                 }
-                // cursor += 8;
+                cursor += 8;
+            }
+
+            // Extended forkattr bits (with FSOPT_ATTR_CMN_EXTENDED):
+            //   ATTR_CMNEXT_CLONEID   (0x0100) -> u64
+            //   ATTR_CMNEXT_EXT_FLAGS (0x0200) -> u64
+            let fork = returned.forkattr;
+            let mut clone_id: u64 = 0;
+            let mut shares_all_blocks = false;
+            if (fork & ATTR_CMNEXT_CLONEID) != 0 {
+                if let Some(v) = read_unaligned::<u64>(record, cursor) {
+                    clone_id = v;
+                }
+                cursor += 8;
+            }
+            if (fork & ATTR_CMNEXT_EXT_FLAGS) != 0 {
+                if let Some(v) = read_unaligned::<u64>(record, cursor) {
+                    shares_all_blocks = (v & EF_SHARES_ALL_BLOCKS) != 0;
+                }
             }
 
             record_start = record_end;
@@ -282,6 +325,9 @@ where
             if (bsd_flags & SF_RESTRICTED) != 0 {
                 flags |= FLAG_SIP;
             }
+            if (bsd_flags & SF_DATALESS) != 0 {
+                flags |= crate::node::FLAG_CLOUD_PLACEHOLDER;
+            }
 
             on_entry(DirEntry {
                 name: name_slice,
@@ -289,6 +335,8 @@ where
                 flags,
                 file_id,
                 link_count,
+                clone_id,
+                shares_all_blocks,
             });
         }
     }

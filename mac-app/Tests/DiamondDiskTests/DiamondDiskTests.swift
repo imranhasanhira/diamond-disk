@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import CScannerCore
 @testable import DiamondDisk
 @testable import DiamondDiskShared
@@ -400,6 +401,157 @@ final class RescanSessionTests: XCTestCase {
         XCTAssertFalse(tab.isRescanning)
         XCTAssertEqual(engine.rescanCalls, 1)
         XCTAssertGreaterThan(tab.versionToken, 0)
+        XCTAssertEqual(tab.lastNodeRefresh?.kind, .rescanned)
+        XCTAssertEqual(tab.lastNodeRefresh?.nodeIds, [1])
+        XCTAssertEqual(tab.lastNodeRefresh?.versionTokenAtEmit, tab.versionToken)
+    }
+
+    func testBrowserReloadActionDistinguishesTargetedAndFull() {
+        let engine = MockScannerEngine(itemCount: 2)
+        let id = ObjectIdentifier(engine)
+        let event = NodeRefreshEvent(
+            seq: 2,
+            versionTokenAtEmit: 5,
+            kind: .deleted,
+            nodeIds: [3],
+            affectedParentIds: [1]
+        )
+
+        XCTAssertEqual(
+            BrowserReload.action(
+                oldRoot: 1, newRoot: 1,
+                oldHidden: true, newHidden: true,
+                oldToken: 4, newToken: 5,
+                oldEngine: id, newEngine: id,
+                oldRefreshSeq: 1, newRefresh: event
+            ),
+            .targeted(event)
+        )
+
+        // An extra full reload bumped versionToken past versionTokenAtEmit.
+        XCTAssertEqual(
+            BrowserReload.action(
+                oldRoot: 1, newRoot: 1,
+                oldHidden: true, newHidden: true,
+                oldToken: 4, newToken: 6,
+                oldEngine: id, newEngine: id,
+                oldRefreshSeq: 1, newRefresh: event
+            ),
+            .fullReload
+        )
+
+        // Same sequence and token is a no-op.
+        XCTAssertEqual(
+            BrowserReload.action(
+                oldRoot: 1, newRoot: 1,
+                oldHidden: true, newHidden: true,
+                oldToken: 5, newToken: 5,
+                oldEngine: id, newEngine: id,
+                oldRefreshSeq: 2, newRefresh: event
+            ),
+            .none
+        )
+    }
+
+    @MainActor
+    func testTreeOutlineTargetedRefreshPreservesSiblingExpansionAndCache() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dd_targeted_\(UUID().uuidString)")
+        let dirA = root.appendingPathComponent("dirA")
+        let dirB = root.appendingPathComponent("dirB")
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        let fileA1 = dirA.appendingPathComponent("a1.bin")
+        let fileA2 = dirA.appendingPathComponent("a2.bin")
+        let fileB1 = dirB.appendingPathComponent("b1.bin")
+        try Data(repeating: 1, count: 4096).write(to: fileA1)
+        try Data(repeating: 2, count: 8192).write(to: fileA2)
+        try Data(repeating: 3, count: 16384).write(to: fileB1)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let eng = try XCTUnwrap(RustScannerEngine(targetPaths: [root.path], excludePaths: [], threadCount: 2))
+        var prog = eng.pollProgress()
+        var tries = 0
+        while prog.state == .running || prog.state == .merging {
+            Thread.sleep(forTimeInterval: 0.005)
+            prog = eng.pollProgress()
+            tries += 1
+            XCTAssertLessThan(tries, 400)
+        }
+        XCTAssertEqual(prog.state, .done)
+        defer { eng.close() }
+
+        let scanRoot = try XCTUnwrap(eng.getChildren(parentId: 0, offset: 0, limit: 1, includeHidden: true).first?.id)
+        var hovered: UInt32?
+        var selected: UInt32?
+        let view = FileTreeOutlineView(
+            engine: eng,
+            rootNodeId: scanRoot,
+            showHidden: true,
+            versionToken: 0,
+            nodeRefresh: nil,
+            sizeUnitMode: .decimalSI,
+            hoveredNodeId: Binding(get: { hovered }, set: { hovered = $0 }),
+            selectedNodeId: Binding(get: { selected }, set: { selected = $0 }),
+            onDrillDown: { _ in },
+            onClickHiddenSpace: {},
+            onMarkForTrash: { _ in },
+            onInspect: { _ in },
+            onRescan: { _ in },
+            onQuickLook: {}
+        )
+        let coord = view.makeCoordinator()
+        let outline = NSOutlineView()
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
+        outline.addTableColumn(col)
+        outline.outlineTableColumn = col
+        outline.dataSource = coord
+        outline.delegate = coord
+        coord.outlineView = outline
+        coord.reloadRoot()
+
+        let nodeA = try XCTUnwrap(coord.rootChildren.first { $0.item.name == "dirA" })
+        let nodeB = try XCTUnwrap(coord.rootChildren.first { $0.item.name == "dirB" })
+        outline.expandItem(nodeA)
+        outline.expandItem(nodeB)
+        XCTAssertTrue(outline.isItemExpanded(nodeA))
+        XCTAssertTrue(outline.isItemExpanded(nodeB))
+        let originalBChild = try XCTUnwrap(nodeB.cachedChildren?.first)
+        let fileA1Node = try XCTUnwrap(nodeA.cachedChildren?.first { $0.item.name == "a1.bin" })
+        let dirASizeBefore = nodeA.item.sizeBytes
+
+        // 1. Targeted delete inside dirA: dirA updates, dirB stays expanded with identical wrapper.
+        XCTAssertTrue(eng.markDeleted(nodeId: fileA1Node.item.id))
+        let delEvent = NodeRefreshEvent(
+            seq: 1,
+            versionTokenAtEmit: 1,
+            kind: .deleted,
+            nodeIds: [fileA1Node.item.id],
+            affectedParentIds: [nodeA.item.id]
+        )
+        coord.applyTargetedRefresh(delEvent)
+        XCTAssertTrue(outline.isItemExpanded(nodeA))
+        XCTAssertTrue(outline.isItemExpanded(nodeB))
+        XCTAssertTrue(coord.node(forId: nodeB.item.id) === nodeB)
+        XCTAssertTrue(nodeB.cachedChildren?.first === originalBChild)
+        XCTAssertFalse(nodeA.cachedChildren?.contains(where: { $0.item.name == "a1.bin" }) ?? true)
+        XCTAssertLessThan(nodeA.item.sizeBytes, dirASizeBefore)
+
+        // 2. Targeted rescan of dirA: new file appears in dirA, dirB stays expanded and untouched.
+        let fileA3 = dirA.appendingPathComponent("a3_new.bin")
+        try Data(repeating: 4, count: 4096).write(to: fileA3)
+        XCTAssertTrue(eng.rescanNode(nodeId: nodeA.item.id))
+        let rescanEvent = NodeRefreshEvent(
+            seq: 2,
+            versionTokenAtEmit: 2,
+            kind: .rescanned,
+            nodeIds: [nodeA.item.id],
+            affectedParentIds: [nodeA.item.id]
+        )
+        coord.applyTargetedRefresh(rescanEvent)
+        XCTAssertTrue(outline.isItemExpanded(nodeA))
+        XCTAssertTrue(outline.isItemExpanded(nodeB))
+        XCTAssertTrue(nodeB.cachedChildren?.first === originalBChild)
+        XCTAssertTrue(nodeA.cachedChildren?.contains(where: { $0.item.name == "a3_new.bin" }) ?? false)
     }
 }
 

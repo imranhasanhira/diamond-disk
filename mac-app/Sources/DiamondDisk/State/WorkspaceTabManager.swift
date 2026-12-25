@@ -25,6 +25,8 @@ public final class ScanTabSession: ObservableObject, Identifiable {
     @Published public var selectedNodeId: UInt32?
     @Published public var showHidden: Bool = true
     @Published public var versionToken: Int = 0
+    @Published public private(set) var lastNodeRefresh: NodeRefreshEvent?
+    private var refreshSeq: Int = 0
     @Published public var scrollToRowIndex: Int?
     @Published public var isVolumeEjected: Bool = false
     @Published public var hasResolvedRoot: Bool = false
@@ -188,12 +190,25 @@ public final class ScanTabSession: ObservableObject, Identifiable {
         navigate(to: parent)
     }
 
+    private func emitNodeRefresh(kind: NodeRefreshEvent.Kind, nodeIds: [UInt32], affectedParentIds: Set<UInt32>) {
+        versionToken += 1
+        refreshSeq += 1
+        lastNodeRefresh = NodeRefreshEvent(
+            seq: refreshSeq,
+            versionTokenAtEmit: versionToken,
+            kind: kind,
+            nodeIds: nodeIds,
+            affectedParentIds: affectedParentIds
+        )
+    }
+
     public func rescan(nodeId: UInt32) {
         guard !isVolumeEjected, !isRescanning else { return }
         let restoreLive = isLiveActive
         if restoreLive { stopLive() }
         liveOverflowWarning = false
         isRescanning = true
+        let parentId = engine.getNodeSummary(nodeId: nodeId)?.parentId
         rescanPath = engine.getFullPath(nodeId: nodeId)
         rescanFiles = 0
         rescanBytes = 0
@@ -215,7 +230,15 @@ public final class ScanTabSession: ObservableObject, Identifiable {
                 self.rescanPoll = nil
                 self.isRescanning = false
                 if ok {
-                    self.versionToken += 1
+                    let deletedOnDisk = (eng.getNodeSummary(nodeId: nodeId)?.flags ?? 0) & UInt16(DD_FLAG_DELETED) != 0
+                    if deletedOnDisk {
+                        if self.selectedNodeId == nodeId { self.selectedNodeId = nil }
+                        if self.hoveredNodeId == nodeId { self.hoveredNodeId = nil }
+                        let parents: Set<UInt32> = parentId.flatMap { $0 == .max ? nil : Set([$0]) } ?? []
+                        self.emitNodeRefresh(kind: .deleted, nodeIds: [nodeId], affectedParentIds: parents)
+                    } else {
+                        self.emitNodeRefresh(kind: .rescanned, nodeIds: [nodeId], affectedParentIds: [nodeId])
+                    }
                     if restoreLive { self.startLive() }
                 } else {
                     self.deleteAlertMessage = "Could not rescan \"\(self.rescanPath)\"."
@@ -252,9 +275,25 @@ public final class ScanTabSession: ObservableObject, Identifiable {
     }
 
     public func executeDeletion(moveToTrash: Bool, formatBytes: @escaping (UInt64) -> String) {
+        var parentById: [UInt32: UInt32] = [:]
+        for item in deletionManager.markedForTrashItems {
+            if let pid = engine.getNodeSummary(nodeId: item.id)?.parentId, pid != .max {
+                parentById[item.id] = pid
+            }
+        }
         deletionManager.execute(moveToTrash: moveToTrash, engine: engine) { [weak self] report in
             guard let self else { return }
-            self.versionToken += 1
+            if !report.deletedNodeIds.isEmpty {
+                let deletedSet = Set(report.deletedNodeIds)
+                if let sel = self.selectedNodeId, deletedSet.contains(sel) {
+                    self.selectedNodeId = nil
+                }
+                if let hov = self.hoveredNodeId, deletedSet.contains(hov) {
+                    self.hoveredNodeId = nil
+                }
+                let parentIds = Set(report.deletedNodeIds.compactMap { parentById[$0] })
+                self.emitNodeRefresh(kind: .deleted, nodeIds: report.deletedNodeIds, affectedParentIds: parentIds)
+            }
             if !report.failed.isEmpty {
                 let first = report.failed[0]
                 self.deleteAlertMessage = "Deleted \(report.deletedNodeIds.count) item(s) (\(formatBytes(report.reclaimedBytes))). Failed to delete \(report.failed.count) item(s), e.g. \(first.path): \(first.error)"

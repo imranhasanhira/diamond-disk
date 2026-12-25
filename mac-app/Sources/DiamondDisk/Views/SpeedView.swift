@@ -77,6 +77,7 @@ public struct SpeedView: View {
                             }
                         }
                     }
+                    SystemMaintenanceSection()
                 }
             }
         }

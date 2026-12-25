@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "macos")]
 pub mod bulk;
+pub mod bloat;
 pub mod care_ffi;
 pub mod care_task;
 pub mod cleaner;

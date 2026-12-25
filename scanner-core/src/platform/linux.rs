@@ -224,6 +224,8 @@ where
     result
 }
 
+const STATX_ATTR_MOUNT_ROOT_VAL: u64 = 0x2000;
+
 fn statx_entry(dir_fd: i32, name: &[u8]) -> Option<DirEntry<'_>> {
     let cname = CString::new(name).ok()?;
     let mut stx = unsafe { std::mem::zeroed::<libc::statx>() };
@@ -243,7 +245,16 @@ fn statx_entry(dir_fd: i32, name: &[u8]) -> Option<DirEntry<'_>> {
     let mut flags = 0u16;
     let mut alloc = 0u64;
     match mode & libc::S_IFMT {
-        x if x == libc::S_IFDIR => flags |= FLAG_DIR,
+        x if x == libc::S_IFDIR => {
+            if (stx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT_VAL) != 0
+                && (stx.stx_attributes & STATX_ATTR_MOUNT_ROOT_VAL) != 0
+            {
+                // Skip same-device bind mounts so they are never double-counted.
+                flags |= FLAG_SYMLINK;
+            } else {
+                flags |= FLAG_DIR;
+            }
+        }
         x if x == libc::S_IFLNK => flags |= FLAG_SYMLINK,
         x if x == libc::S_IFREG => alloc = stx.stx_blocks.saturating_mul(512),
         _ => {}

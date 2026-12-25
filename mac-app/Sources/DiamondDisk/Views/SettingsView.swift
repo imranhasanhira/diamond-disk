@@ -103,6 +103,8 @@ public struct SettingsView: View {
                     }
                 }
             }
+            Divider()
+            ProtectedPathsSection()
         }
         .padding()
     }

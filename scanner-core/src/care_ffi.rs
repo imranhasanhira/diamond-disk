@@ -579,3 +579,262 @@ pub unsafe extern "C" fn care_is_allowed_external_url(url: *const c_char) -> u8 
     }))
     .unwrap_or(0)
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn care_list_local_snapshots_json(mount_path: *const c_char) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let mp = cstr_to_string(mount_path).unwrap_or_else(|| "/".to_string());
+        let rep = crate::system::snapshots::list_local_snapshots(&mp);
+        let mut w = JsonWriter::with_capacity(512);
+        w.begin_object()
+            .kv_opt_str("skippedReason", rep.skipped_reason.as_deref())
+            .key("snapshots")
+            .begin_array();
+        for s in rep.snapshots {
+            w.begin_object()
+                .kv_str("name", &s.name)
+                .kv_str("owner", &s.owner)
+                .kv_str("kind", s.kind)
+                .end_object();
+        }
+        w.end_array().key("systemReservedNotes").begin_array();
+        for n in rep.system_reserved_notes {
+            w.str(&n);
+        }
+        w.end_array().end_object();
+        into_c_string(w.finish())
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn care_get_whitelist_json() -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut w = JsonWriter::with_capacity(256);
+        match crate::cleaner::load_whitelist() {
+            Ok(wl) => {
+                w.begin_object().kv_bool("ok", true).key("categories").begin_array();
+                for c in wl.categories {
+                    w.str(&c);
+                }
+                w.end_array().key("paths").begin_array();
+                for p in wl.paths {
+                    w.str(&p.to_string_lossy());
+                }
+                w.end_array().end_object();
+            }
+            Err(err) => {
+                w.begin_object().kv_bool("ok", false).kv_str("error", &err).end_object();
+            }
+        }
+        into_c_string(w.finish())
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn care_add_whitelist_entry(entry: *const c_char) -> u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        cstr_to_string(entry)
+            .and_then(|s| crate::cleaner::add_whitelist_entry(&s).ok())
+            .map(|_| 1)
+            .unwrap_or(0)
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn care_remove_whitelist_entry(entry: *const c_char) -> u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        cstr_to_string(entry)
+            .and_then(|s| crate::cleaner::remove_whitelist_entry(&s).ok())
+            .map(|_| 1)
+            .unwrap_or(0)
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn care_get_operation_history_json(limit: u32) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        into_c_string(crate::cleaner::read_history_json(limit as usize))
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn care_clear_operation_history() -> u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if crate::cleaner::clear_history().is_ok() { 1 } else { 0 }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn care_inspect_worktree_json(path: *const c_char) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(p) = cstr_to_string(path) else {
+            return std::ptr::null_mut();
+        };
+        let r = crate::system::worktrees::inspect_worktree(Path::new(&p));
+        let mut w = JsonWriter::with_capacity(256);
+        w.begin_object()
+            .kv_str("path", &r.path)
+            .kv_str("branch", &r.branch)
+            .kv_str("localState", &r.local_state)
+            .kv_str("remoteState", &r.remote_state)
+            .kv_str("verdict", &r.verdict)
+            .kv_bool("safeToReview", r.safe_to_review)
+            .end_object();
+        into_c_string(w.finish())
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn care_list_maintenance_tasks_json() -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut w = JsonWriter::with_capacity(256);
+        w.begin_array();
+        for t in crate::system::maintenance::list_maintenance_tasks() {
+            w.begin_object()
+                .kv_str("id", t.id)
+                .kv_str("name", t.name)
+                .kv_str("description", t.description)
+                .end_object();
+        }
+        w.end_array();
+        into_c_string(w.finish())
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn care_run_maintenance_task_json(id: *const c_char) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(task_id) = cstr_to_string(id) else {
+            return std::ptr::null_mut();
+        };
+        let mut w = JsonWriter::with_capacity(256);
+        match crate::system::maintenance::run_maintenance_tasks(&[task_id]) {
+            Ok(results) => {
+                w.begin_array();
+                for r in results {
+                    w.begin_object()
+                        .kv_str("id", r.id)
+                        .kv_str("name", r.name)
+                        .kv_str("status", r.status.as_str())
+                        .kv_str("message", &r.message)
+                        .end_object();
+                }
+                w.end_array();
+            }
+            Err(err) => {
+                w.begin_array()
+                    .begin_object()
+                    .kv_str("id", "error")
+                    .kv_str("name", "Maintenance")
+                    .kv_str("status", "skipped")
+                    .kv_str("message", &err)
+                    .end_object()
+                    .end_array();
+            }
+        }
+        into_c_string(w.finish())
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn care_start_purge_scan() -> *mut CareTaskHandle {
+    catch_unwind(AssertUnwindSafe(|| {
+        let handle = CareTaskHandle::spawn(|progress| {
+            let res = crate::cleaner::scan_purge_artifacts(None, progress);
+            let mut w = JsonWriter::with_capacity(1024);
+            w.begin_object()
+                .kv_u64("totalBytes", res.total_bytes)
+                .key("items")
+                .begin_array();
+            for i in res.items {
+                w.begin_object()
+                    .kv_str("projectPath", &i.project_path)
+                    .kv_str("path", &i.path)
+                    .kv_str("kind", i.kind)
+                    .kv_u64("size", i.size)
+                    .kv_u64("lastModifiedMs", i.last_modified_ms)
+                    .kv_bool("recent", i.recent)
+                    .kv_bool("selectedByDefault", i.selected_by_default)
+                    .end_object();
+            }
+            w.end_array().end_object();
+            Ok(w.finish())
+        });
+        Box::into_raw(Box::new(handle))
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn care_start_installers_scan() -> *mut CareTaskHandle {
+    catch_unwind(AssertUnwindSafe(|| {
+        let handle = CareTaskHandle::spawn(|progress| {
+            let items = crate::cleaner::scan_installers(progress);
+            let mut w = JsonWriter::with_capacity(1024);
+            w.begin_array();
+            for i in items {
+                w.begin_object()
+                    .kv_str("path", &i.path)
+                    .kv_str("name", &i.name)
+                    .kv_str("source", &i.source)
+                    .kv_u64("size", i.size)
+                    .kv_u64("modifiedMs", i.modified_ms)
+                    .kv_bool("selectedByDefault", i.selected_by_default)
+                    .end_object();
+            }
+            w.end_array();
+            Ok(w.finish())
+        });
+        Box::into_raw(Box::new(handle))
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn care_inspect_app_removal_json(id: *const c_char) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(app_id) = cstr_to_string(id) else {
+            return std::ptr::null_mut();
+        };
+        let Some(plan) = crate::system::apps::inspect_app_removal(&app_id) else {
+            return std::ptr::null_mut();
+        };
+        let mut w = JsonWriter::with_capacity(512);
+        w.begin_object()
+            .kv_str("appId", &plan.app_id)
+            .kv_str("appName", &plan.app_name)
+            .kv_bool("isRunning", plan.is_running)
+            .kv_opt_str("packageManagerCmd", plan.package_manager_cmd.as_deref())
+            .key("items")
+            .begin_array();
+        for item in plan.items {
+            w.begin_object()
+                .kv_str("path", &item.path)
+                .kv_str("kind", item.kind)
+                .kv_u64("size", item.size)
+                .kv_bool("selectedByDefault", item.selected_by_default)
+                .kv_str("reason", &item.reason)
+                .end_object();
+        }
+        w.end_array().key("configRefs").begin_array();
+        for r in plan.config_refs {
+            w.begin_object()
+                .kv_str("file", &r.file)
+                .kv_u64("lineNumber", r.line_number as u64)
+                .kv_str("snippet", &r.snippet)
+                .end_object();
+        }
+        w.end_array().end_object();
+        into_c_string(w.finish())
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}

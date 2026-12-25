@@ -43,6 +43,28 @@ pub struct StartupItem {
     pub impact: StartupImpact,
     pub can_toggle: bool,
     pub needs_admin: bool,
+    pub target_missing: bool,
+}
+
+/// Checks whether the primary executable path referenced by `command` exists locally.
+pub fn is_command_target_missing(command: &str) -> bool {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let exe = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else {
+        trimmed.split_whitespace().next().unwrap_or("")
+    };
+    if exe.is_empty() {
+        return false;
+    }
+    // Only flag absolute paths so bare PATH commands aren't falsely marked missing.
+    if exe.starts_with('/') || (exe.len() >= 3 && exe.as_bytes()[1] == b':') {
+        return !std::path::Path::new(exe).exists();
+    }
+    false
 }
 
 #[derive(Clone, Debug)]
@@ -258,6 +280,7 @@ fn list_platform_startup() -> Vec<StartupItem> {
             items.push(StartupItem {
                 id,
                 impact: classify_impact(&label, &command),
+                target_missing: is_command_target_missing(&command),
                 name,
                 command,
                 location: location.to_string(),
@@ -362,6 +385,7 @@ fn list_platform_startup() -> Vec<StartupItem> {
             items.push(StartupItem {
                 id,
                 impact: classify_impact(&name, &command),
+                target_missing: is_command_target_missing(&command),
                 name: pretty_name(&name, &command),
                 command,
                 location: location.to_string(),
@@ -516,6 +540,7 @@ fn list_platform_startup() -> Vec<StartupItem> {
             items.push(StartupItem {
                 id,
                 impact: classify_impact(&name, &command),
+                target_missing: is_command_target_missing(&command),
                 name,
                 command,
                 location: location.to_string(),

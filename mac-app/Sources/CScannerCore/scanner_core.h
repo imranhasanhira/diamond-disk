@@ -17,6 +17,9 @@
 #define DD_FLAG_DELETED     FLAG_DELETED
 #define DD_FLAG_VIRTUAL     FLAG_VIRTUAL
 #define DD_FLAG_PACKAGE     FLAG_PACKAGE
+#define DD_FLAG_PARTIAL     FLAG_PARTIAL
+#define DD_FLAG_BLOAT       FLAG_BLOAT
+#define DD_FLAG_CLOUD_PLACEHOLDER FLAG_CLOUD_PLACEHOLDER
 
 size_t scanner_malloc_zone_pressure_relief(void);
 
@@ -25,6 +28,31 @@ size_t scanner_malloc_zone_pressure_relief(void);
  * 256 KB scratch buffer length in `u64` words (8-byte aligned).
  */
 #define BULK_BUF_WORDS ((256 * 1024) / 8)
+
+/**
+ * Marker bitmask gathered while listing a directory's immediate entries.
+ */
+#define MARK_GIT (1 << 0)
+
+#define MARK_CARGO (1 << 1)
+
+#define MARK_PACKAGE_JSON (1 << 2)
+
+#define MARK_VENV_CFG (1 << 3)
+
+#define MARK_CACHE_TAG (1 << 4)
+
+#define MARK_PUBSPEC (1 << 5)
+
+#define MARK_GRADLE (1 << 6)
+
+#define MARK_MAVEN (1 << 7)
+
+#define MARK_PODFILE (1 << 8)
+
+#define MARK_CMAKE_CACHE (1 << 9)
+
+#define MARK_DOTNET_PROJ (1 << 10)
 
 #define CARE_STATE_RUNNING 0
 
@@ -66,6 +94,12 @@ size_t scanner_malloc_zone_pressure_relief(void);
 #define FLAG_VIRTUAL (1 << 7)
 
 #define FLAG_PACKAGE (1 << 8)
+
+#define FLAG_PARTIAL (1 << 9)
+
+#define FLAG_BLOAT (1 << 10)
+
+#define FLAG_CLOUD_PLACEHOLDER (1 << 11)
 
 /**
  * Sentinel parent value for synthetic root node (index 0).
@@ -130,6 +164,36 @@ size_t scanner_malloc_zone_pressure_relief(void);
  * Sentinel: directory is deeper than depth 2 (or d2 table full); contributes to d1 only.
  */
 #define NO_D2 254
+
+/**
+ * Canonical rebuildable bloat / high-impact folder categories.
+ */
+enum BloatKind
+#if __STDC_VERSION__ >= 202311L
+  : uint8_t
+#endif // __STDC_VERSION__ >= 202311L
+ {
+  NODE_MODULES = 1,
+  RUST_BUILD = 2,
+  WEB_BUILD = 3,
+  PYTHON_ENV = 4,
+  GO_CACHE = 5,
+  JAVA_BUILD = 6,
+  FLUTTER_BUILD = 7,
+  CPP_BUILD = 8,
+  TERRAFORM = 9,
+  PACKAGE_CACHE = 10,
+  XCODE = 11,
+  AI_MODELS = 12,
+  APP_CACHE = 13,
+  TRASH = 14,
+  GIT_WORKTREE = 15,
+};
+#if __STDC_VERSION__ >= 202311L
+typedef enum BloatKind BloatKind;
+#else
+typedef uint8_t BloatKind;
+#endif // __STDC_VERSION__ >= 202311L
 
 typedef struct CareTaskHandle CareTaskHandle;
 
@@ -238,6 +302,8 @@ typedef struct InspectorMeta {
   uint32_t mode_or_attrs;
 } InspectorMeta;
 
+#define BloatKind_ALL { BloatKind_NodeModules, BloatKind_RustBuild, BloatKind_WebBuild, BloatKind_PythonEnv, BloatKind_GoCache, BloatKind_JavaBuild, BloatKind_FlutterBuild, BloatKind_CppBuild, BloatKind_Terraform, BloatKind_PackageCache, BloatKind_Xcode, BloatKind_AiModels, BloatKind_AppCache, BloatKind_Trash, BloatKind_GitWorktree, }
+
 void scanner_free_string(char *ptr);
 
 uint8_t care_task_poll(const struct CareTaskHandle *handle, struct CareProgress *out_progress);
@@ -294,6 +360,30 @@ char *care_save_feedback_json(const char *kind,
                               int include_sys);
 
 uint8_t care_is_allowed_external_url(const char *url);
+
+char *care_list_local_snapshots_json(const char *mount_path);
+
+char *care_get_whitelist_json(void);
+
+uint8_t care_add_whitelist_entry(const char *entry);
+
+uint8_t care_remove_whitelist_entry(const char *entry);
+
+char *care_get_operation_history_json(uint32_t limit);
+
+uint8_t care_clear_operation_history(void);
+
+char *care_inspect_worktree_json(const char *path);
+
+char *care_list_maintenance_tasks_json(void);
+
+char *care_run_maintenance_task_json(const char *id);
+
+struct CareTaskHandle *care_start_purge_scan(void);
+
+struct CareTaskHandle *care_start_installers_scan(void);
+
+char *care_inspect_app_removal_json(const char *id);
 
 uint32_t scanner_version(void);
 

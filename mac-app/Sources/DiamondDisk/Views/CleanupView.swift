@@ -8,6 +8,7 @@ public struct CleanupView: View {
 
     @State private var selected: Set<String> = []
     @State private var showConfirm = false
+    @State private var showHistory = false
 
     private var sorted: [JunkCategoryDTO] {
         (care.junkCategories ?? []).sorted {
@@ -112,6 +113,9 @@ public struct CleanupView: View {
         }
         .onChange(of: care.junkCategories) { _ in
             resetSelection()
+        }
+        .sheet(isPresented: $showHistory) {
+            CleanupHistorySheet(formatBytes: prefs.formatBytes) { showHistory = false }
         }
         .confirmationDialog("Remove selected items?", isPresented: $showConfirm, titleVisibility: .visible) {
             Button("Clean \(prefs.formatBytes(selectedBytes))", role: .destructive) { executeClean() }

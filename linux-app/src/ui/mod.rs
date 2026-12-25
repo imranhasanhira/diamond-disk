@@ -1,5 +1,7 @@
 //! Complete Linux `egui` Care Suite UI screens matching macOS `SidebarSection` 1:1.
 
+pub mod care_tools;
+
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 

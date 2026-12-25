@@ -10,6 +10,7 @@ public struct FileListTableView: NSViewRepresentable {
     public let parentTotalBytes: UInt64
     public let showHidden: Bool
     public let versionToken: Int
+    public var nodeRefresh: NodeRefreshEvent? = nil
     public let sizeUnitMode: SizeUnitMode
     public var truncationMode: FilenameTruncationMode = .middle
     @Binding public var hoveredNodeId: UInt32?
@@ -67,7 +68,9 @@ public struct FileListTableView: NSViewRepresentable {
 
     public func updateNSView(_ nsView: NSScrollView, context: Context) {
         let coord = context.coordinator
-        let needsReload = BrowserReload.needed(
+        let appearanceChanged = coord.parent.sizeUnitMode != sizeUnitMode
+            || coord.parent.truncationMode != truncationMode
+        let action = BrowserReload.action(
             oldRoot: coord.parent.rootNodeId,
             newRoot: rootNodeId,
             oldHidden: coord.parent.showHidden,
@@ -75,17 +78,25 @@ public struct FileListTableView: NSViewRepresentable {
             oldToken: coord.parent.versionToken,
             newToken: versionToken,
             oldEngine: ObjectIdentifier(coord.parent.engine),
-            newEngine: ObjectIdentifier(engine)
+            newEngine: ObjectIdentifier(engine),
+            oldRefreshSeq: coord.lastRefreshSeq,
+            newRefresh: nodeRefresh,
+            appearanceChanged: appearanceChanged
         )
-            || coord.parent.sizeUnitMode != sizeUnitMode
-            || coord.parent.truncationMode != truncationMode
         coord.parent = self
         if let sizeCol = coord.tableView?.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("size")) {
             FileBrowserChrome.lockSizeColumn(sizeCol, mode: sizeUnitMode)
         }
 
-        if needsReload {
+        switch action {
+        case .fullReload:
+            coord.lastRefreshSeq = nodeRefresh?.seq ?? coord.lastRefreshSeq
             coord.reloadAll()
+        case .targeted(let event):
+            coord.lastRefreshSeq = event.seq
+            coord.applyTargetedRefresh(event)
+        case .none:
+            break
         }
         coord.syncHoverHighlight()
 
@@ -101,6 +112,7 @@ public struct FileListTableView: NSViewRepresentable {
         weak var tableView: NSTableView?
         var totalRows: Int = 0
         var lastScrolledRow: Int?
+        var lastRefreshSeq: Int = 0
 
         // 128-row page cache
         private var pageCache: [UInt32: [ScanNodeItem]] = [:]
@@ -111,6 +123,47 @@ public struct FileListTableView: NSViewRepresentable {
 
         init(parent: FileListTableView) {
             self.parent = parent
+            self.lastRefreshSeq = parent.nodeRefresh?.seq ?? 0
+        }
+
+        private func isUnderCurrentRoot(_ nodeId: UInt32) -> Bool {
+            var cur = nodeId
+            var guardCount = 0
+            while cur != .max && guardCount < 64 {
+                if cur == parent.rootNodeId { return true }
+                guard let pid = parent.engine.getNodeSummary(nodeId: cur)?.parentId else { return false }
+                cur = pid
+                guardCount += 1
+            }
+            return false
+        }
+
+        func applyTargetedRefresh(_ event: NodeRefreshEvent) {
+            let affectsRoot = event.affectedParentIds.contains(parent.rootNodeId)
+                || event.nodeIds.contains(where: { isUnderCurrentRoot($0) })
+            guard affectsRoot else { return }
+
+            let savedScrollOrigin = tableView?.enclosingScrollView?.contentView.bounds.origin
+            let selectedId = parent.selectedNodeId
+
+            pageCache.removeAll()
+            pageOrder.removeAll()
+            totalRows = parent.engine.getChildCount(parentId: parent.rootNodeId, includeHidden: parent.showHidden)
+            tableView?.reloadData()
+
+            if let savedScrollOrigin, let clip = tableView?.enclosingScrollView?.contentView {
+                clip.scroll(to: savedScrollOrigin)
+                tableView?.enclosingScrollView?.reflectScrolledClipView(clip)
+            }
+            if let selectedId, let tv = tableView {
+                let capped = min(totalRows, Int(pageSize) * maxCachedPages)
+                for row in 0..<capped {
+                    if item(at: row)?.id == selectedId {
+                        tv.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                        break
+                    }
+                }
+            }
         }
 
         func syncHoverHighlight() {

@@ -16,10 +16,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileAttributesW,
     GetFileInformationByHandle, GetLogicalDrives, GetVolumeInformationW,
     FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
-    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FIND_FIRST_EX_LARGE_FETCH,
-    FindExInfoBasic, FindExSearchNameMatch, OPEN_EXISTING, WIN32_FIND_DATAW,
+    FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FIND_FIRST_EX_LARGE_FETCH, FindExInfoBasic, FindExSearchNameMatch, OPEN_EXISTING,
+    WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::Ioctl::{FSCTL_GET_NTFS_VOLUME_DATA, NTFS_VOLUME_DATA_BUFFER};
 use windows_sys::Win32::System::IO::DeviceIoControl;
@@ -186,6 +187,14 @@ where
             if attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
                 flags |= FLAG_HIDDEN;
             }
+            let is_cloud = attrs
+                & (FILE_ATTRIBUTE_OFFLINE
+                    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+                    | FILE_ATTRIBUTE_RECALL_ON_OPEN)
+                != 0;
+            if is_cloud {
+                flags |= crate::node::FLAG_CLOUD_PLACEHOLDER;
+            }
             flags = apply_common_flags(&owned, flags);
             let mut child = path.to_vec();
             if !child.ends_with(b"\\") && !child.ends_with(b"/") {
@@ -193,12 +202,12 @@ where
             }
             child.extend_from_slice(&owned);
             let child_w = to_wide(&child);
-            let alloc = if reparse || (flags & FLAG_DIR) != 0 {
+            let alloc = if reparse || is_cloud || (flags & FLAG_DIR) != 0 {
                 0
             } else {
                 allocated_for(&child_w, &data)
             };
-            let (file_id, link_count) = if reparse || (flags & FLAG_DIR) != 0 {
+            let (file_id, link_count) = if reparse || is_cloud || (flags & FLAG_DIR) != 0 {
                 (0, 1)
             } else {
                 file_id_and_links(&child_w)

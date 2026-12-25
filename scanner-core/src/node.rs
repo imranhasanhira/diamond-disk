@@ -13,6 +13,9 @@ pub const FLAG_SIP: u16 = 1 << 5;
 pub const FLAG_DELETED: u16 = 1 << 6;
 pub const FLAG_VIRTUAL: u16 = 1 << 7;
 pub const FLAG_PACKAGE: u16 = 1 << 8;
+pub const FLAG_PARTIAL: u16 = 1 << 9;
+pub const FLAG_BLOAT: u16 = 1 << 10;
+pub const FLAG_CLOUD_PLACEHOLDER: u16 = 1 << 11;
 
 /// Sentinel parent value for synthetic root node (index 0).
 pub const NO_PARENT: u32 = u32::MAX;

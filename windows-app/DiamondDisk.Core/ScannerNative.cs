@@ -8,6 +8,10 @@ public static class ScannerNative
     public const ushort FlagHidden = 1 << 1;
     public const ushort FlagSymlink = 1 << 2;
     public const ushort FlagVirtual = 1 << 7;
+    public const ushort FlagPackage = 1 << 8;
+    public const ushort FlagPartial = 1 << 9;
+    public const ushort FlagBloat = 1 << 10;
+    public const ushort FlagCloudPlaceholder = 1 << 11;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct ScanConfig
@@ -262,6 +266,42 @@ public static class ScannerNative
         [MarshalAs(UnmanagedType.LPUTF8Str)] string message,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string email,
         int includeSys);
+
+    [DllImport("scanner_core.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr care_list_local_snapshots_json([MarshalAs(UnmanagedType.LPUTF8Str)] string mountPath);
+
+    [DllImport("scanner_core.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr care_get_whitelist_json();
+
+    [DllImport("scanner_core.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern byte care_add_whitelist_entry([MarshalAs(UnmanagedType.LPUTF8Str)] string entry);
+
+    [DllImport("scanner_core.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern byte care_remove_whitelist_entry([MarshalAs(UnmanagedType.LPUTF8Str)] string entry);
+
+    [DllImport("scanner_core.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr care_get_operation_history_json(uint limit);
+
+    [DllImport("scanner_core.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern byte care_clear_operation_history();
+
+    [DllImport("scanner_core.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr care_inspect_worktree_json([MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
+    [DllImport("scanner_core.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr care_list_maintenance_tasks_json();
+
+    [DllImport("scanner_core.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr care_run_maintenance_task_json([MarshalAs(UnmanagedType.LPUTF8Str)] string id);
+
+    [DllImport("scanner_core.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr care_start_purge_scan();
+
+    [DllImport("scanner_core.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr care_start_installers_scan();
+
+    [DllImport("scanner_core.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr care_inspect_app_removal_json([MarshalAs(UnmanagedType.LPUTF8Str)] string id);
 
     [DllImport("scanner_core.dll", CallingConvention = CallingConvention.Cdecl)]
     public static extern byte care_is_allowed_external_url([MarshalAs(UnmanagedType.LPUTF8Str)] string url);

@@ -86,6 +86,9 @@ where
             if (st.st_flags & SF_RESTRICTED) != 0 {
                 flags |= FLAG_SIP;
             }
+            if (st.st_flags & 0x4000_0000) != 0 {
+                flags |= crate::node::FLAG_CLOUD_PLACEHOLDER;
+            }
 
             on_entry(DirEntry {
                 name: name_bytes,
@@ -93,6 +96,8 @@ where
                 flags,
                 file_id: st.st_ino,
                 link_count: st.st_nlink as u32,
+                clone_id: 0,
+                shares_all_blocks: false,
             });
         }
     })();

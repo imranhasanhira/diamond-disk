@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// Boxed tree item wrapper for `NSOutlineView` reference identity.
 final class OutlineNodeItem: NSObject {
-    let item: ScanNodeItem
+    var item: ScanNodeItem
     var cachedChildren: [OutlineNodeItem]?
     var cachedChildCount: Int?
 
@@ -21,6 +21,7 @@ public struct FileTreeOutlineView: NSViewRepresentable {
     public let rootNodeId: UInt32
     public let showHidden: Bool
     public let versionToken: Int
+    public var nodeRefresh: NodeRefreshEvent? = nil
     public let sizeUnitMode: SizeUnitMode
     public var truncationMode: FilenameTruncationMode = .middle
     @Binding public var hoveredNodeId: UInt32?
@@ -77,7 +78,9 @@ public struct FileTreeOutlineView: NSViewRepresentable {
 
     public func updateNSView(_ nsView: NSScrollView, context: Context) {
         let coord = context.coordinator
-        let needsReload = BrowserReload.needed(
+        let appearanceChanged = coord.parent.sizeUnitMode != sizeUnitMode
+            || coord.parent.truncationMode != truncationMode
+        let action = BrowserReload.action(
             oldRoot: coord.parent.rootNodeId,
             newRoot: rootNodeId,
             oldHidden: coord.parent.showHidden,
@@ -85,39 +88,311 @@ public struct FileTreeOutlineView: NSViewRepresentable {
             oldToken: coord.parent.versionToken,
             newToken: versionToken,
             oldEngine: ObjectIdentifier(coord.parent.engine),
-            newEngine: ObjectIdentifier(engine)
+            newEngine: ObjectIdentifier(engine),
+            oldRefreshSeq: coord.lastRefreshSeq,
+            newRefresh: nodeRefresh,
+            appearanceChanged: appearanceChanged
         )
-            || coord.parent.sizeUnitMode != sizeUnitMode
-            || coord.parent.truncationMode != truncationMode
         coord.parent = self
         if let sizeCol = coord.outlineView?.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("size")) {
             FileBrowserChrome.lockSizeColumn(sizeCol, mode: sizeUnitMode)
         }
-        if needsReload {
+        switch action {
+        case .fullReload:
+            coord.lastRefreshSeq = nodeRefresh?.seq ?? coord.lastRefreshSeq
             coord.reloadRoot()
+        case .targeted(let event):
+            coord.lastRefreshSeq = event.seq
+            coord.applyTargetedRefresh(event)
+        case .none:
+            break
         }
     }
 
     public final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
         var parent: FileTreeOutlineView
         weak var outlineView: NSOutlineView?
-        private var rootChildren: [OutlineNodeItem] = []
+        private(set) var rootChildren: [OutlineNodeItem] = []
+        private var nodesById: [UInt32: OutlineNodeItem] = [:]
+        var lastRefreshSeq: Int = 0
         private let maxExpandFetch: UInt32 = 1_000
         private let iconCache = FileBrowserChrome.makeIconCache()
 
         init(parent: FileTreeOutlineView) {
             self.parent = parent
+            self.lastRefreshSeq = parent.nodeRefresh?.seq ?? 0
+        }
+
+        private func unregisterSubtree(_ node: OutlineNodeItem, includeSelf: Bool) {
+            if let kids = node.cachedChildren {
+                for child in kids {
+                    unregisterSubtree(child, includeSelf: true)
+                }
+            }
+            node.cachedChildren = nil
+            node.cachedChildCount = nil
+            if includeSelf {
+                nodesById.removeValue(forKey: node.item.id)
+            }
         }
 
         func reloadRoot() {
+            nodesById.removeAll()
             let fetched = parent.engine.getChildren(
                 parentId: parent.rootNodeId,
                 offset: 0,
                 limit: maxExpandFetch,
                 includeHidden: parent.showHidden
             )
-            rootChildren = fetched.map { OutlineNodeItem(item: $0) }
+            rootChildren = fetched.map { item in
+                let w = OutlineNodeItem(item: item)
+                nodesById[item.id] = w
+                return w
+            }
             outlineView?.reloadData()
+        }
+
+        func node(forId id: UInt32) -> OutlineNodeItem? {
+            nodesById[id]
+        }
+
+        func applyTargetedRefresh(_ event: NodeRefreshEvent) {
+            guard let ov = outlineView else {
+                // Keep internal cache consistent even in headless unit tests without an attached window.
+                applyTargetedRefreshModel(event, outlineView: nil)
+                return
+            }
+            ov.beginUpdates()
+            applyTargetedRefreshModel(event, outlineView: ov)
+            ov.endUpdates()
+        }
+
+        private func applyTargetedRefreshModel(_ event: NodeRefreshEvent, outlineView ov: NSOutlineView?) {
+            var ancestorRoots = Set<UInt32>()
+
+            switch event.kind {
+            case .deleted:
+                let deletedSet = Set(event.nodeIds)
+                for nodeId in event.nodeIds {
+                    guard let target = nodesById[nodeId] else {
+                        // Still refresh visible ancestors even if target was inside a collapsed branch.
+                        if let pid = parent.engine.getNodeSummary(nodeId: nodeId)?.parentId, pid != .max {
+                            ancestorRoots.insert(pid)
+                        }
+                        continue
+                    }
+                    let pid = target.item.parentId
+                    let parentWrapper: OutlineNodeItem? = (pid == parent.rootNodeId) ? nil : nodesById[pid]
+                    if var siblings = parentWrapper?.cachedChildren ?? (pid == parent.rootNodeId ? rootChildren : nil),
+                       let idx = siblings.firstIndex(where: { $0.item.id == nodeId }) {
+                        unregisterSubtree(target, includeSelf: true)
+                        siblings.remove(at: idx)
+                        if let pw = parentWrapper {
+                            pw.cachedChildren = siblings
+                            pw.cachedChildCount = max(0, (pw.cachedChildCount ?? (siblings.count + 1)) - 1)
+                        } else {
+                            rootChildren = siblings
+                        }
+                        ov?.removeItems(at: IndexSet(integer: idx), inParent: parentWrapper, withAnimation: .effectFade)
+                        if let pw = parentWrapper {
+                            ancestorRoots.insert(pw.item.id)
+                        }
+                    } else {
+                        unregisterSubtree(target, includeSelf: true)
+                        if pid != .max && pid != parent.rootNodeId {
+                            ancestorRoots.insert(pid)
+                        }
+                    }
+                }
+                for pid in event.affectedParentIds where !deletedSet.contains(pid) {
+                    ancestorRoots.insert(pid)
+                }
+
+            case .rescanned:
+                for nodeId in event.nodeIds {
+                    if nodeId == parent.rootNodeId {
+                        reconcileChildren(of: nil, parentId: parent.rootNodeId, recursiveExpanded: true, outlineView: ov)
+                    } else if let target = nodesById[nodeId] {
+                        updateMetadata(target)
+                        if target.cachedChildren != nil {
+                            reconcileChildren(of: target, parentId: nodeId, recursiveExpanded: true, outlineView: ov)
+                        } else {
+                            target.cachedChildCount = nil
+                        }
+                        ov?.reloadItem(target, reloadChildren: false)
+                        if target.item.parentId != .max && target.item.parentId != parent.rootNodeId {
+                            ancestorRoots.insert(target.item.parentId)
+                        } else if target.item.parentId == parent.rootNodeId {
+                            // Keep root-level sort order accurate without collapsing other branches.
+                            reorderChildrenIfNeeded(of: nil, parentId: parent.rootNodeId, outlineView: ov)
+                        }
+                    } else {
+                        ancestorRoots.insert(nodeId)
+                    }
+                }
+            }
+
+            // Propagate size/flag updates and sort-order adjustments upward without touching sibling subtrees.
+            var visited = Set<UInt32>()
+            for startId in ancestorRoots {
+                var cur = startId
+                var guardCount = 0
+                while cur != .max && cur != parent.rootNodeId && guardCount < 64 {
+                    guard visited.insert(cur).inserted else { break }
+                    guard let sum = parent.engine.getNodeSummary(nodeId: cur) else { break }
+                    if let wrapper = nodesById[cur] {
+                        wrapper.item.sizeBytes = sum.allocatedBytes
+                        wrapper.item.flags = sum.flags
+                        ov?.reloadItem(wrapper, reloadChildren: false)
+                        let pid = sum.parentId
+                        if pid == parent.rootNodeId {
+                            reorderChildrenIfNeeded(of: nil, parentId: parent.rootNodeId, outlineView: ov)
+                        } else if let pw = nodesById[pid], pw.cachedChildren != nil {
+                            reorderChildrenIfNeeded(of: pw, parentId: pid, outlineView: ov)
+                        }
+                    }
+                    cur = sum.parentId
+                    guardCount += 1
+                }
+            }
+        }
+
+        private func updateMetadata(_ wrapper: OutlineNodeItem) {
+            if let sum = parent.engine.getNodeSummary(nodeId: wrapper.item.id) {
+                wrapper.item.sizeBytes = sum.allocatedBytes
+                wrapper.item.flags = sum.flags
+                wrapper.item.parentId = sum.parentId
+            }
+        }
+
+        private func reorderChildrenIfNeeded(of parentNode: OutlineNodeItem?, parentId: UInt32, outlineView ov: NSOutlineView?) {
+            guard var current = parentNode?.cachedChildren ?? (parentNode == nil ? rootChildren : nil),
+                  current.count > 1 else { return }
+            let expectedOrder = parent.engine.getChildren(
+                parentId: parentId,
+                offset: 0,
+                limit: maxExpandFetch,
+                includeHidden: parent.showHidden
+            ).map(\.id)
+            var posById: [UInt32: Int] = [:]
+            for (i, id) in expectedOrder.enumerated() { posById[id] = i }
+            let sorted = current.sorted { (posById[$0.item.id] ?? Int.max) < (posById[$1.item.id] ?? Int.max) }
+            if zip(current, sorted).allSatisfy({ $0.item.id == $1.item.id }) { return }
+            for (targetIdx, item) in sorted.enumerated() {
+                if let fromIdx = current.firstIndex(where: { $0 === item }), fromIdx != targetIdx {
+                    current.remove(at: fromIdx)
+                    current.insert(item, at: targetIdx)
+                    ov?.moveItem(at: fromIdx, inParent: parentNode, to: targetIdx, inParent: parentNode)
+                }
+            }
+            if let pn = parentNode {
+                pn.cachedChildren = current
+            } else {
+                rootChildren = current
+            }
+        }
+
+        private func reconcileChildren(
+            of parentNode: OutlineNodeItem?,
+            parentId: UInt32,
+            recursiveExpanded: Bool,
+            outlineView ov: NSOutlineView?
+        ) {
+            let fetched = parent.engine.getChildren(
+                parentId: parentId,
+                offset: 0,
+                limit: maxExpandFetch,
+                includeHidden: parent.showHidden
+            )
+            var list = parentNode?.cachedChildren ?? (parentNode == nil ? rootChildren : [])
+            let newIds = Set(fetched.map(\.id))
+
+            // 1. Remove children that no longer exist (backing array mutated first for AppKit consistency).
+            var removedIndices = IndexSet()
+            var existingById: [UInt32: OutlineNodeItem] = [:]
+            for (idx, existing) in list.enumerated() {
+                if newIds.contains(existing.item.id) {
+                    existingById[existing.item.id] = existing
+                } else {
+                    removedIndices.insert(idx)
+                    unregisterSubtree(existing, includeSelf: true)
+                }
+            }
+            if !removedIndices.isEmpty {
+                for idx in removedIndices.reversed() {
+                    list.remove(at: idx)
+                }
+                if let pn = parentNode {
+                    pn.cachedChildren = list
+                } else {
+                    rootChildren = list
+                }
+                ov?.removeItems(at: removedIndices, inParent: parentNode, withAnimation: .effectFade)
+            }
+
+            // 2. Reorder surviving items to match their relative order in `fetched`.
+            var toRecurse: [OutlineNodeItem] = []
+            var survivingItems: [OutlineNodeItem] = []
+            var desiredSurvivors: [OutlineNodeItem] = []
+            for scanItem in fetched {
+                if let reused = existingById[scanItem.id] {
+                    reused.item = scanItem
+                    desiredSurvivors.append(reused)
+                    survivingItems.append(reused)
+                    if recursiveExpanded {
+                        let isExpanded = ov?.isItemExpanded(reused) ?? (reused.cachedChildren != nil)
+                        if isExpanded && reused.cachedChildren != nil {
+                            toRecurse.append(reused)
+                        } else if reused.cachedChildren != nil {
+                            unregisterSubtree(reused, includeSelf: false)
+                        } else {
+                            reused.cachedChildCount = nil
+                        }
+                    }
+                }
+            }
+            for (targetIdx, item) in desiredSurvivors.enumerated() {
+                if let fromIdx = list.firstIndex(where: { $0 === item }), fromIdx != targetIdx {
+                    list.remove(at: fromIdx)
+                    list.insert(item, at: targetIdx)
+                    if let pn = parentNode {
+                        pn.cachedChildren = list
+                    } else {
+                        rootChildren = list
+                    }
+                    ov?.moveItem(at: fromIdx, inParent: parentNode, to: targetIdx, inParent: parentNode)
+                }
+            }
+
+            // 3. Insert newly discovered children at their target indices.
+            var insertedIndices = IndexSet()
+            for (idx, scanItem) in fetched.enumerated() {
+                if existingById[scanItem.id] == nil {
+                    let fresh = OutlineNodeItem(item: scanItem)
+                    nodesById[scanItem.id] = fresh
+                    list.insert(fresh, at: idx)
+                    insertedIndices.insert(idx)
+                }
+            }
+            if let pn = parentNode {
+                pn.cachedChildren = list
+                pn.cachedChildCount = fetched.count
+            } else {
+                rootChildren = list
+            }
+            if !insertedIndices.isEmpty {
+                ov?.insertItems(at: insertedIndices, inParent: parentNode, withAnimation: [])
+            }
+
+            // 4. Refresh surviving rows' metadata without collapsing them.
+            for item in survivingItems {
+                ov?.reloadItem(item, reloadChildren: false)
+            }
+
+            // 5. Recursively reconcile any already-expanded children inside the rescanned subtree.
+            for child in toRecurse {
+                reconcileChildren(of: child, parentId: child.item.id, recursiveExpanded: true, outlineView: ov)
+            }
         }
 
         private func children(of node: OutlineNodeItem) -> [OutlineNodeItem] {
@@ -129,7 +404,11 @@ public struct FileTreeOutlineView: NSViewRepresentable {
                 limit: maxExpandFetch,
                 includeHidden: parent.showHidden
             )
-            let wrapped = fetched.map { OutlineNodeItem(item: $0) }
+            let wrapped = fetched.map { item in
+                let w = OutlineNodeItem(item: item)
+                nodesById[item.id] = w
+                return w
+            }
             node.cachedChildren = wrapped
             return wrapped
         }
@@ -171,7 +450,7 @@ public struct FileTreeOutlineView: NSViewRepresentable {
 
         public func outlineViewItemDidCollapse(_ notification: Notification) {
             guard let node = notification.userInfo?["NSObject"] as? OutlineNodeItem else { return }
-            node.cachedChildren = nil
+            unregisterSubtree(node, includeSelf: false)
         }
 
         // MARK: - NSOutlineViewDataSource

@@ -605,6 +605,241 @@ fn run_uninstall(_id: &str, _target: UninstallTarget, _trash_cb: TrashCallback) 
     (false, "Uninstalling is not supported on this OS".to_string())
 }
 
+#[derive(Clone, Debug)]
+pub struct AppRemovalItem {
+    pub path: String,
+    pub kind: &'static str, // "bundle" | "cache" | "state" | "personal" | "launch-agent"
+    pub size: u64,
+    pub selected_by_default: bool,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConfigReference {
+    pub file: String,
+    pub line_number: usize,
+    pub snippet: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct AppRemovalPlan {
+    pub app_id: String,
+    pub app_name: String,
+    pub is_running: bool,
+    pub items: Vec<AppRemovalItem>,
+    pub config_refs: Vec<ConfigReference>,
+    pub package_manager_cmd: Option<String>,
+}
+
+const HELD_BACK_DATA_TOKENS: &[&str] = &[
+    "com.spotify.client",
+    "com.raycast.macos",
+    "mullvadbrowser",
+    "buzz",
+    "com.isaacmarovitz.whisky",
+    "com.utmapp.utm",
+    "crossover",
+    "virtualbuddy",
+    "openemu",
+    "dolphin",
+    "pcsx2",
+    "retroarch",
+    "prismlauncher",
+    "minecraft",
+    "google/chrome",
+    "bravesoftware",
+    "microsoft edge",
+    "com.operasoftware.opera",
+    "chromium",
+    "vivaldi",
+    "arc",
+    "firefox",
+    "zen",
+    "orion",
+    "group containers",
+];
+
+pub fn is_held_back_app_data(path: &str) -> bool {
+    let low = path.to_ascii_lowercase().replace('\\', "/");
+    HELD_BACK_DATA_TOKENS.iter().any(|tok| low.contains(tok))
+}
+
+fn find_config_refs(needle: &str) -> Vec<ConfigReference> {
+    let mut out = Vec::new();
+    let n_low = needle.trim().to_ascii_lowercase();
+    if n_low.len() < 3 {
+        return out;
+    }
+    let home = crate::env::home_dir();
+    let files = [
+        home.join(".zshrc"),
+        home.join(".bashrc"),
+        home.join(".zprofile"),
+        home.join(".profile"),
+    ];
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else {
+            continue;
+        };
+        for (idx, line) in text.lines().enumerate() {
+            if line.to_ascii_lowercase().contains(&n_low) {
+                let snippet: String = line.trim().chars().take(120).collect();
+                out.push(ConfigReference {
+                    file: f.to_string_lossy().into_owned(),
+                    line_number: idx + 1,
+                    snippet,
+                });
+                if out.len() >= 12 {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn inspect_app_removal(id: &str) -> Option<AppRemovalPlan> {
+    let target = uninstall_map().lock().ok().and_then(|m| m.get(id).cloned())?;
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut items = Vec::new();
+    #[allow(unused_mut, unused_assignments)]
+    let mut app_name = id.to_string();
+    #[allow(unused_mut, unused_assignments)]
+    let mut pkg_cmd = None;
+    let is_running = false;
+
+    #[cfg(target_os = "macos")]
+    {
+        let UninstallTarget::MacBundle(ref app_path_str) = target;
+        let app_path = Path::new(app_path_str);
+        app_name = app_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| id.to_string());
+        items.push(AppRemovalItem {
+            path: app_path_str.clone(),
+            kind: "bundle",
+            size: std::fs::symlink_metadata(app_path).map(|m| m.len()).unwrap_or(0),
+            selected_by_default: true,
+            reason: "Application bundle".to_string(),
+        });
+        let plist = app_path.join("Contents/Info.plist");
+        let bundle_id = crate::system::plist::read_plist_keys(&plist, &["CFBundleIdentifier"])
+            .and_then(|d| crate::system::plist::get_str(&d, "CFBundleIdentifier"));
+        if let Some(bid) = bundle_id {
+            let home = crate::env::home_dir();
+            let lib = home.join("Library");
+            let candidates = [
+                (lib.join("Caches").join(&bid), "cache", "App cache"),
+                (lib.join("Preferences").join(format!("{bid}.plist")), "state", "App preferences"),
+                (lib.join("Saved Application State").join(format!("{bid}.savedState")), "state", "Saved window state"),
+                (lib.join("WebKit").join(&bid), "state", "WebKit storage"),
+                (lib.join("HTTPStorages").join(&bid), "state", "HTTP storage"),
+                (lib.join("Containers").join(&bid), "state", "App container"),
+                (lib.join("Application Support").join(&app_name), "personal", "Application Support data"),
+            ];
+            for (p, kind, reason) in candidates {
+                if p.exists() {
+                    let ps = p.to_string_lossy().into_owned();
+                    let held_back = kind == "personal" || is_held_back_app_data(&ps);
+                    items.push(AppRemovalItem {
+                        path: ps,
+                        kind,
+                        size: std::fs::symlink_metadata(&p).map(|m| m.len()).unwrap_or(0),
+                        selected_by_default: !held_back,
+                        reason: if held_back {
+                            format!("{reason} (kept by default)")
+                        } else {
+                            reason.to_string()
+                        },
+                    });
+                }
+            }
+        }
+        let _ = &mut pkg_cmd;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let UninstallTarget::WinCommand(ref cmd) = target;
+        let _ = cmd;
+        let home = crate::env::home_dir();
+        let _ = &home;
+        pkg_cmd = None;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = &target;
+        pkg_cmd = Some("Use your distribution package manager or Flatpak to uninstall system apps".to_string());
+    }
+
+    let config_refs = find_config_refs(&app_name);
+    Some(AppRemovalPlan {
+        app_id: id.to_string(),
+        app_name,
+        is_running,
+        items,
+        config_refs,
+        package_manager_cmd: pkg_cmd,
+    })
+}
+
+pub fn uninstall_app_with_plan(
+    id: &str,
+    approved_paths: &[String],
+    trash_cb: TrashCallback,
+) -> (bool, String) {
+    let Some(plan) = inspect_app_removal(id) else {
+        return uninstall_app(id, trash_cb);
+    };
+    let Some(_guard) = MutationGuard::try_acquire() else {
+        return (false, "Another system action is already running".to_string());
+    };
+    let allowed: std::collections::HashSet<&str> = plan.items.iter().map(|i| i.path.as_str()).collect();
+    let started = crate::env::now_ms();
+    let mut removed = 0u64;
+    let mut failed = 0u64;
+    let mut freed = 0u64;
+    let home = crate::env::home_dir();
+
+    for p_str in approved_paths {
+        if !allowed.contains(p_str.as_str()) {
+            failed += 1;
+            continue;
+        }
+        let p = Path::new(p_str);
+        #[cfg(target_os = "macos")]
+        let safe = is_allowed_mac_app_path(p_str) || crate::platform::is_safe_leftover_target(p, &home);
+        #[cfg(not(target_os = "macos"))]
+        let safe = crate::platform::is_safe_leftover_target(p, &home);
+        if !safe {
+            failed += 1;
+            continue;
+        }
+        let sz = std::fs::symlink_metadata(p).map(|m| m.len()).unwrap_or(0);
+        match crate::platform::trash::move_to_trash(p, trash_cb) {
+            crate::platform::trash::TrashOutcome::Ok => {
+                freed = freed.saturating_add(sz);
+                removed += 1;
+            }
+            crate::platform::trash::TrashOutcome::Gone => {}
+            _ => failed += 1,
+        }
+    }
+
+    crate::cleaner::history::record_operation(
+        "uninstall",
+        started,
+        freed,
+        removed,
+        failed,
+        0,
+        &format!("Removed {removed} item(s) for {}", plan.app_name),
+    );
+    (removed > 0 || failed == 0, format!("Moved {removed} item(s) to Trash ({failed} failed)"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -630,5 +865,13 @@ mod tests {
     fn short_id_is_deterministic() {
         assert_eq!(short_id("mac", "/Applications/Foo.app"), short_id("mac", "/Applications/Foo.app"));
         assert_ne!(short_id("mac", "/Applications/A.app"), short_id("mac", "/Applications/B.app"));
+    }
+
+    #[test]
+    fn high_value_app_data_is_held_back_by_default() {
+        assert!(is_held_back_app_data("/Users/a/Library/Caches/com.spotify.client/Data"));
+        assert!(is_held_back_app_data("/Users/a/Library/Application Support/Google/Chrome"));
+        assert!(is_held_back_app_data("/Users/a/Library/Group Containers/UBF8T346G9.Office"));
+        assert!(!is_held_back_app_data("/Users/a/Library/Caches/com.example.TempApp"));
     }
 }

@@ -1,6 +1,42 @@
 import AppKit
 import UniformTypeIdentifiers
 
+/// Targeted invalidation event for a node mutation (delete or rescan).
+/// Browser views use this to refresh only the affected node/subtree and its ancestor sizes
+/// instead of reloading the entire tree/table and collapsing unrelated branches.
+public struct NodeRefreshEvent: Equatable {
+    public enum Kind: Equatable {
+        case deleted
+        case rescanned
+    }
+
+    public let seq: Int
+    public let versionTokenAtEmit: Int
+    public let kind: Kind
+    public let nodeIds: [UInt32]
+    public let affectedParentIds: Set<UInt32>
+
+    public init(
+        seq: Int,
+        versionTokenAtEmit: Int,
+        kind: Kind,
+        nodeIds: [UInt32],
+        affectedParentIds: Set<UInt32>
+    ) {
+        self.seq = seq
+        self.versionTokenAtEmit = versionTokenAtEmit
+        self.kind = kind
+        self.nodeIds = nodeIds
+        self.affectedParentIds = affectedParentIds
+    }
+}
+
+enum BrowserReloadAction: Equatable {
+    case none
+    case fullReload
+    case targeted(NodeRefreshEvent)
+}
+
 /// Reload rule for Tree and List. Root id alone is not enough: preview node `1` and the
 /// finished scan root can share an id while naming different folders.
 enum BrowserReload {
@@ -15,6 +51,33 @@ enum BrowserReload {
         newEngine: ObjectIdentifier
     ) -> Bool {
         oldRoot != newRoot || oldHidden != newHidden || oldToken != newToken || oldEngine != newEngine
+    }
+
+    static func action(
+        oldRoot: UInt32,
+        newRoot: UInt32,
+        oldHidden: Bool,
+        newHidden: Bool,
+        oldToken: Int,
+        newToken: Int,
+        oldEngine: ObjectIdentifier,
+        newEngine: ObjectIdentifier,
+        oldRefreshSeq: Int,
+        newRefresh: NodeRefreshEvent?,
+        appearanceChanged: Bool = false
+    ) -> BrowserReloadAction {
+        if oldRoot != newRoot || oldHidden != newHidden || oldEngine != newEngine || appearanceChanged {
+            return .fullReload
+        }
+        if let refresh = newRefresh,
+           refresh.seq != oldRefreshSeq,
+           refresh.versionTokenAtEmit == newToken {
+            return .targeted(refresh)
+        }
+        if oldToken != newToken {
+            return .fullReload
+        }
+        return .none
     }
 }
 

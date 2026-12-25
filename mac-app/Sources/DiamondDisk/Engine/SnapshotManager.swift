@@ -1,57 +1,69 @@
 import Foundation
+import CScannerCore
 
 public struct APFSSnapshot: Identifiable, Hashable {
     public let id: String // snapshot name
     public let name: String
+    public let owner: String
+    public let kind: String
     public let timestampString: String
 }
 
-/// Enumerates and deletes local APFS snapshots on a target volume.
+private struct LocalSnapshotsDTO: Decodable {
+    struct Entry: Decodable {
+        let name: String
+        let owner: String
+        let kind: String
+    }
+    let skippedReason: String?
+    let snapshots: [Entry]
+    let systemReservedNotes: [String]
+}
+
+/// Enumerates and deletes local APFS snapshots on a target volume via the network-safe Rust core.
 @MainActor
 public final class SnapshotManager: ObservableObject {
     @Published public private(set) var snapshots: [APFSSnapshot] = []
     @Published public private(set) var isLoading: Bool = false
+    @Published public private(set) var skippedReason: String?
 
     public init() {}
 
     public func loadSnapshots(for mountPath: String) {
         isLoading = true
+        skippedReason = nil
         DispatchQueue.global(qos: .utility).async {
-            let parsed = Self.listViaTmutil(mountPath: mountPath)
+            let (parsed, reason) = Self.listViaCore(mountPath: mountPath)
             DispatchQueue.main.async {
                 self.snapshots = parsed
+                self.skippedReason = reason
                 self.isLoading = false
             }
         }
     }
 
-    nonisolated private static func listViaTmutil(mountPath: String) -> [APFSSnapshot] {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/tmutil")
-        proc.arguments = ["listlocalsnapshots", mountPath]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-        } catch {
-            return []
+    nonisolated private static func listViaCore(mountPath: String) -> ([APFSSnapshot], String?) {
+        guard let rawPtr = mountPath.withCString({ care_list_local_snapshots_json($0) }) else {
+            return ([], nil)
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        guard let output = String(data: data, encoding: .utf8) else { return [] }
-
-        var result: [APFSSnapshot] = []
-        for line in output.split(separator: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("com.apple.") {
-                // Extract timestamp if present
-                let parts = trimmed.split(separator: ".")
-                let ts = parts.last.map(String.init) ?? trimmed
-                result.append(APFSSnapshot(id: trimmed, name: trimmed, timestampString: ts))
-            }
+        defer { scanner_free_string(rawPtr) }
+        let json = String(cString: rawPtr)
+        guard let data = json.data(using: .utf8),
+              let dto = try? JSONDecoder().decode(LocalSnapshotsDTO.self, from: data) else {
+            return ([], nil)
         }
-        return result
+        let items = dto.snapshots.map { entry in
+            let parts = entry.name.split(separator: ".")
+            let ts = parts.last.map(String.init) ?? entry.name
+            return APFSSnapshot(
+                id: entry.name,
+                name: entry.name,
+                owner: entry.owner,
+                kind: entry.kind,
+                timestampString: ts
+            )
+        }
+        return (items, dto.skippedReason)
     }
 
     public func deleteSnapshot(

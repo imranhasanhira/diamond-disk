@@ -15,6 +15,9 @@ after_includes = """
 #define DD_FLAG_DELETED     FLAG_DELETED
 #define DD_FLAG_VIRTUAL     FLAG_VIRTUAL
 #define DD_FLAG_PACKAGE     FLAG_PACKAGE
+#define DD_FLAG_PARTIAL     FLAG_PARTIAL
+#define DD_FLAG_BLOAT       FLAG_BLOAT
+#define DD_FLAG_CLOUD_PLACEHOLDER FLAG_CLOUD_PLACEHOLDER
 
 size_t scanner_malloc_zone_pressure_relief(void);
 """

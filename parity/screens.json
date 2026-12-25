@@ -277,6 +277,76 @@
       "macos_markers": ["ToastOverlayView"],
       "windows_markers": ["ShowToast"],
       "linux_markers": ["render_toasts"]
+    },
+    {
+      "id": "cleanupHistory",
+      "name": "Cleanup History",
+      "macos_markers": ["\"Cleanup History\"", "CleanupHistorySheet"],
+      "windows_markers": ["\"Cleanup History\"", "BuildCleanupHistoryPanel"],
+      "linux_markers": ["\"Cleanup History\"", "render_cleanup_history"]
+    },
+    {
+      "id": "protectedPaths",
+      "name": "Protected Paths",
+      "macos_markers": ["\"Protected Paths\"", "ProtectedPathsSection"],
+      "windows_markers": ["\"Protected Paths\"", "BuildProtectedPathsPanel"],
+      "linux_markers": ["\"Protected Paths\"", "render_protected_paths"]
+    },
+    {
+      "id": "systemMaintenance",
+      "name": "System Maintenance",
+      "macos_markers": ["\"System Maintenance\"", "SystemMaintenanceSection"],
+      "windows_markers": ["\"System Maintenance\"", "BuildSystemMaintenanceSection"],
+      "linux_markers": ["\"System Maintenance\"", "render_system_maintenance"]
+    },
+    {
+      "id": "worktreeInspector",
+      "name": "Git Worktree Inspector",
+      "macos_markers": ["\"Git Worktree Inspector\"", "WorktreeInspectorView"],
+      "windows_markers": ["\"Git Worktree Inspector\"", "BuildWorktreeInspectorCard"],
+      "linux_markers": ["\"Git Worktree Inspector\"", "render_worktree_inspector"]
+    },
+    {
+      "id": "uninstallReview",
+      "name": "Uninstall Review",
+      "macos_markers": ["\"Uninstall Review", "UninstallReviewSheet"],
+      "windows_markers": ["\"Uninstall Review", "BuildUninstallReviewPanel"],
+      "linux_markers": ["\"Uninstall Review", "render_uninstall_review"]
+    },
+    {
+      "id": "projectArtifacts",
+      "name": "Project Artifacts",
+      "macos_markers": ["\"Project Artifacts\"", "ProjectArtifactsCard"],
+      "windows_markers": ["\"Project Artifacts\"", "BuildProjectArtifactsCard"],
+      "linux_markers": ["\"Project Artifacts\"", "render_project_artifacts_card"]
+    },
+    {
+      "id": "installers",
+      "name": "Installers",
+      "macos_markers": ["\"Installers\"", "InstallersCard"],
+      "windows_markers": ["\"Installers\"", "BuildInstallersCard"],
+      "linux_markers": ["\"Installers\"", "render_installers_card"]
+    },
+    {
+      "id": "storageInsights",
+      "name": "Storage Insights",
+      "macos_markers": ["\"Storage Insights\"", "StorageInsightsCard"],
+      "windows_markers": ["\"Storage Insights\"", "BuildStorageInsightsCard"],
+      "linux_markers": ["\"Storage Insights\"", "render_storage_insights_card"]
+    },
+    {
+      "id": "skippedFolders",
+      "name": "Skipped Folders",
+      "macos_markers": ["\"Skipped Folders", "SkippedFoldersBadge"],
+      "windows_markers": ["\"Skipped Folders", "BuildSkippedFoldersBadge"],
+      "linux_markers": ["\"Skipped Folders", "render_skipped_folders_badge"]
+    },
+    {
+      "id": "matchesOnly",
+      "name": "Matches Only",
+      "macos_markers": ["\"Matches Only\"", "MatchesOnlyToggle"],
+      "windows_markers": ["\"Matches Only\"", "BuildMatchesOnlyToggle"],
+      "linux_markers": ["\"Matches Only\"", "render_matches_only_toggle"]
     }
   ]
 }
